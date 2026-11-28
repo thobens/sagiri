@@ -160,11 +160,12 @@ impl Session {
             return Outcome::Own;
         }
         let out = self.engine.obfuscate(&text);
+        let before = self.clipboard.owner(selection);
         if self.clipboard.write_text(selection, &out).is_err() {
             return self.fail(selection);
         }
         // The owner is read right after the write, before anything else happens.
-        self.remember(selection, out.clone());
+        self.remember(selection, out.clone(), before);
         if selection == Selection::Clipboard && self.primary == PrimaryMode::Mirror {
             self.mirror(&out);
         }
@@ -193,16 +194,25 @@ impl Session {
     }
 
     /// Records a successful write of `out` to `selection`, with the owner it left.
-    fn remember(&mut self, selection: Selection, out: String) {
-        let owner = self.clipboard.owner(selection);
+    /// `before` is the owner read just before the write. The query runs on a connection
+    /// of its own, which the X server need not order after the write: an owner that is
+    /// still `before` may be the previous program, not Sagiri. Then no owner is stored,
+    /// and the text alone decides, so that Sagiri never takes its own output for another
+    /// program's copy and obfuscates it twice.
+    fn remember(&mut self, selection: Selection, out: String, before: Option<Owner>) {
+        let owner = self
+            .clipboard
+            .owner(selection)
+            .filter(|&o| Some(o) != before);
         *self.last_written.slot(selection) = Some(Written { text: out, owner });
     }
 
     /// Writes the clipboard's new text to PRIMARY too. A failure is reported but does not
     /// undo the clipboard replacement, which is already correct.
     fn mirror(&mut self, out: &str) {
+        let before = self.clipboard.owner(Selection::Primary);
         if self.clipboard.write_text(Selection::Primary, out).is_ok() {
-            self.remember(Selection::Primary, out.to_string());
+            self.remember(Selection::Primary, out.to_string(), before);
         } else {
             self.notifier.notify(Notice::PrimaryNotUpdated);
         }
@@ -423,6 +433,35 @@ mod tests {
         sel.set(Clip, text("nothing to see"));
         assert_eq!(s.on_change(Clip), Outcome::Own);
         assert_eq!(sel.writes(Clip), 1);
+    }
+
+    /// The owner query after a write can run before the X server has handled the write's
+    /// change of owner, and see the previous program. The text then decides, and Sagiri's
+    /// own output is not obfuscated a second time.
+    #[test]
+    fn owner_unchanged_by_write_falls_back_to_text() {
+        let (mut s, sel, _) = active();
+        sel.set(Clip, text(SAMPLE));
+        sel.owner_lags(true);
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        // Sagiri's ownership arrives late, and so does its change event.
+        sel.new_owner(Clip);
+        assert_eq!(s.on_change(Clip), Outcome::Own);
+        assert_eq!(sel.writes(Clip), 1);
+        assert_eq!(sel.get(Clip), text(&obfuscated(SAMPLE)));
+    }
+
+    /// The same for the PRIMARY mirror.
+    #[test]
+    fn mirror_owner_unchanged_by_write_falls_back_to_text() {
+        let (mut s, sel, _) = active_with(PrimaryMode::Mirror);
+        sel.set(Clip, text(SAMPLE));
+        sel.set(Primary, text(SAMPLE));
+        sel.owner_lags(true);
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        sel.new_owner(Primary);
+        assert_eq!(s.on_change(Primary), Outcome::Own);
+        assert_eq!(sel.writes(Primary), 1);
     }
 
     /// An owner that was known after the write but cannot be determined now: the text

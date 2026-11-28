@@ -410,6 +410,8 @@ mod fake {
         last_owner: u32,
         /// `owner` reports `None` whoever owns the selection.
         owners_unknown: bool,
+        /// A write leaves the owner as it was, until `new_owner`.
+        owner_lags: bool,
     }
 
     impl Slots {
@@ -452,6 +454,16 @@ mod fake {
         pub fn owners_unknown(&self, unknown: bool) {
             self.0.borrow_mut().owners_unknown = unknown;
         }
+        /// With `true`, a successful write leaves the owner as it was, as when the X
+        /// server has not yet handled the write's change of owner. `new_owner` then
+        /// completes it.
+        pub fn owner_lags(&self, lags: bool) {
+            self.0.borrow_mut().owner_lags = lags;
+        }
+        /// Gives `selection` a new owner and leaves its content alone.
+        pub fn new_owner(&self, selection: Selection) {
+            self.0.borrow_mut().take_over(selection);
+        }
         pub fn fail_read(&self, selection: Selection, fail: bool) {
             self.with(selection, |s| s.fail_read = fail);
         }
@@ -491,7 +503,10 @@ mod fake {
                 s.content = Content::Text(text.to_string());
                 Ok(())
             })?;
-            self.0.borrow_mut().take_over(selection);
+            let mut slots = self.0.borrow_mut();
+            if !slots.owner_lags {
+                slots.take_over(selection);
+            }
             Ok(())
         }
         fn clear(&mut self, selection: Selection) -> anyhow::Result<()> {
@@ -779,5 +794,21 @@ mod tests {
         assert_eq!((h.owner(Clip), h.owner(Primary)), (None, None));
         fake.owners_unknown(false);
         assert!(h.owner(Clip).is_some() && h.owner(Primary).is_some());
+    }
+
+    #[test]
+    fn fake_owner_lags_switch() {
+        let fake = FakeSelections::default();
+        let mut h = fake.clone();
+        fake.set(Clip, Content::Text("a".into()));
+        let before = h.owner(Clip);
+        fake.owner_lags(true);
+        h.write_text(Clip, "b").unwrap();
+        assert_eq!(h.owner(Clip), before);
+        assert_eq!(fake.get(Clip), Content::Text("b".into()));
+        fake.new_owner(Clip);
+        let after = h.owner(Clip);
+        assert!(after.is_some() && after != before);
+        assert_eq!(fake.get(Clip), Content::Text("b".into()));
     }
 }
