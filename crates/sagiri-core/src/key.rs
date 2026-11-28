@@ -290,8 +290,10 @@ impl Key {
     /// is left alone. Nothing is created: a missing file is an error.
     ///
     /// The new file is a new inode. Other hard links to the old file keep the old content
-    /// and so the old scheme. If the file is replaced by another one while the key is
-    /// moved, the move fails and leaves the other file alone.
+    /// and so the old scheme. Just before the rename, the move checks that the file is
+    /// still the one it read and fails otherwise. The check narrows a race with another
+    /// process that replaces the file, but does not close it: a replacement between the
+    /// check and the rename is overwritten.
     ///
     /// # Errors
     ///
@@ -455,7 +457,8 @@ fn load_file(path: &Path) -> Result<Loaded, KeyError> {
         };
         let (label, complete) = match label.strip_suffix(b"\n") {
             Some(label) if buf.len() <= MAX_FILE => (label, true),
-            _ if buf.len() > MAX_FILE => (label, false),
+            // Too long to read; the newline of a file one byte too long is not label.
+            _ if buf.len() > MAX_FILE => (label.strip_suffix(b"\n").unwrap_or(label), false),
             _ => return Err(malformed()),
         };
         if !is_label_form(label) {
@@ -606,10 +609,16 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         // A label too long to read: the part that is read has the form of a label.
         let long = format!("{GOOD}\nscheme sagiri/v{}\n", "9".repeat(300));
+        // The longest file that is read whole, and one byte more, which ends in its newline.
+        let longest = format!("{GOOD}\nscheme sagiri/v{}\n", "9".repeat(112));
+        let one_more = format!("{GOOD}\nscheme sagiri/v{}\n", "9".repeat(113));
+        assert_eq!((longest.len(), one_more.len()), (MAX_FILE, MAX_FILE + 1));
         let cases = [
             format!("{GOOD}\nscheme sagiri/v3\n"),
             format!("{GOOD}\nscheme sagiri/v10\n"),
             long,
+            longest,
+            one_more,
         ];
         for (i, content) in cases.iter().enumerate() {
             let path = tmp.path().join(format!("key{i}"));

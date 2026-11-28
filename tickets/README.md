@@ -467,8 +467,9 @@ Control protocol on the socket (ticket 0020): the client sends one line, `start`
     `sagiri/v2`;
   - every rule has a golden-vector test per scheme: fixed test key, literal inputs, literal
     expected outputs. The `sagiri/v1` vectors live in `golden_*.rs`, the `sagiri/v2`
-    vectors in `golden_v2.rs`. Changing an existing vector is a breaking change and needs
-    its own ticket.
+    vectors in `golden_v2.rs`. Once a release has shipped a scheme, changing an existing
+    vector of that scheme is a breaking change and needs its own ticket. Before that, the
+    tickets that change rules under the scheme may change its vectors.
 - **Schemes.** The key file records the scheme of its key in a second line
   `scheme sagiri/v2`; a file without it is `sagiri/v1`. A new key gets the newest scheme,
   and an existing key moves only on the user's explicit request. A fix that changes a
