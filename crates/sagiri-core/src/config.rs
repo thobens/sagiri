@@ -582,7 +582,9 @@ impl Allowlist {
     /// True if the whole `value` is covered by an entry.
     ///
     /// The comparison ignores ASCII case, a trailing dot of a hostname for wildcards, and
-    /// the spelling of an IP address. A wildcard `*.d` covers every hostname of at most
+    /// the spelling of an IP address. In a value without `@`, the last `%40` counts as `@`
+    /// for an exact entry, so an allowed email address is also kept with its separator
+    /// percent-encoded. A wildcard `*.d` covers every hostname of at most
     /// 253 bytes (a trailing dot not counted) that ends in `.d`: a longer value, or one
     /// with anything but labels of ASCII letters, digits, `-` and `_` joined by dots, is
     /// never covered by a wildcard. A network covers a value only if the whole
@@ -596,6 +598,9 @@ impl Allowlist {
     /// assert!(allow.matches("api.example.net."));
     /// assert!(!allow.matches("example.net"));
     /// assert!(!allow.matches("jane@api.example.net"));
+    ///
+    /// let allow = Allowlist::new(&["jane@example.net".to_string()])?;
+    /// assert!(allow.matches("Jane%40example.net"));
     /// assert!(!Allowlist::empty().matches("api.example.net"));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -606,8 +611,16 @@ impl Allowlist {
         let lower = value.to_ascii_lowercase();
         let host = lower.strip_suffix('.').unwrap_or(&lower);
         let ip = parse_ip(value);
+        // An email address with its separator written as the percent escape `%40`.
+        let at_form = if lower.contains('@') {
+            None
+        } else {
+            lower.rsplit_once("%40").map(|(l, d)| format!("{l}@{d}"))
+        };
         self.entries.iter().any(|e| match e {
-            Entry::Exact(s, eip) => *s == lower || (ip.is_some() && ip == *eip),
+            Entry::Exact(s, eip) => {
+                *s == lower || at_form.as_ref() == Some(s) || (ip.is_some() && ip == *eip)
+            }
             Entry::Subdomains(suffix) => {
                 host.len() > suffix.len() && host.ends_with(suffix) && is_hostname(host)
             }

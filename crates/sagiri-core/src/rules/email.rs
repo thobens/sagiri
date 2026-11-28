@@ -18,15 +18,41 @@ fn is_local_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-')
 }
 
+/// Whether the percent escape `%` `hi` `lo` stands for a character that cannot be in a
+/// local part without quotes: a control character, space, DEL, or one of `"(),:;<>[\]`
+/// (RFC 5322, the characters outside `atext` other than `@`). Such an escape separates
+/// values, as in `a%40x.com%2Cb%40y.com`.
+fn is_separating_escape(hi: u8, lo: u8) -> bool {
+    let hex = |b: u8| char::from(b).to_digit(16);
+    let (Some(hi), Some(lo)) = (hex(hi), hex(lo)) else {
+        return false;
+    };
+    let b = u8::try_from(hi * 16 + lo).unwrap_or(0);
+    b <= b' ' || b == 0x7f || b"\"(),:;<>[\\]".contains(&b)
+}
+
 /// Start of the longest valid local part that ends at `end`, as a byte offset into `text`.
 /// `None` if there is none.
+///
+/// The local part does not reach back across a separating escape
+/// ([`is_separating_escape`]); it starts after the last one.
 fn local_start(text: &str, end: usize) -> Option<usize> {
-    let run_start = text[..end]
+    let mut run_start = text[..end]
         .char_indices()
         .rev()
         .take_while(|&(_, c)| is_local_char(c))
         .last()
         .map_or(end, |(i, _)| i);
+    // The run is ASCII, so every byte offset in it is a character boundary.
+    let bytes = text.as_bytes();
+    let mut after_escape = false;
+    for i in (run_start..end.saturating_sub(2)).rev() {
+        if bytes[i] == b'%' && is_separating_escape(bytes[i + 1], bytes[i + 2]) {
+            run_start = i + 3;
+            after_escape = true;
+            break;
+        }
+    }
     let run = &text[run_start..end];
     // Everything up to the last `..` is out, then leading dots.
     let skip = run.rfind("..").map_or(0, |i| i + 2);
@@ -37,6 +63,7 @@ fn local_start(text: &str, end: usize) -> Option<usize> {
     let start = end - tail.len();
     // A run that starts inside a word (`müller@`) is not an address.
     if start == run_start
+        && !after_escape
         && text[..start]
             .chars()
             .next_back()
@@ -63,7 +90,9 @@ fn separators(text: &str) -> impl Iterator<Item = (usize, &'static str)> + '_ {
 ///
 /// The separator is `@` or its percent escape `%40`. The replacement keeps the separator
 /// as written; the canonical form has `@`, so both spellings of an address get one
-/// replacement.
+/// replacement, and an exact allow entry for the address keeps both (see
+/// [`Allowlist::matches`](crate::config::Allowlist::matches)). The local part starts
+/// after a percent escape of a character that cannot be in it, such as `%2C` or `%20`.
 pub struct EmailRule;
 
 impl Rule for EmailRule {
@@ -292,6 +321,46 @@ mod tests {
         ] {
             assert!(found(text).is_empty(), "{text}: {:?}", found(text));
         }
+    }
+
+    #[test]
+    fn separating_escape_ends_the_local_part() {
+        assert_eq!(
+            found("?to=a%40x.com%2Cb%40y.com"),
+            ["a%40x.com", "b%40y.com"]
+        );
+        assert_eq!(found("a@x.com%2Cb@y.com"), ["a@x.com", "b@y.com"]);
+        assert_eq!(found("a@x.com%2cb@y.com"), ["a@x.com", "b@y.com"]);
+        for esc in [
+            "%20", "%3B", "%3C", "%3E", "%22", "%2C", "%0A", "%5B", "%5D",
+        ] {
+            let text = format!("x{esc}jane%40acme.com");
+            assert_eq!(found(&text), ["jane%40acme.com"], "{text}");
+            let text = format!("x{esc}jane@acme.com");
+            assert_eq!(found(&text), ["jane@acme.com"], "{text}");
+        }
+        // Escapes of characters that may be in a local part stay in it.
+        for text in ["a%2Bb@acme.com", "a%2Eb@acme.com", "p%25q@acme.com"] {
+            assert_eq!(found(text), [text], "{text}");
+        }
+        // Nothing left after the escape.
+        assert!(found("x%2C@acme.com").is_empty());
+    }
+
+    #[test]
+    fn allowed_address_is_kept_in_both_spellings() {
+        use crate::config::Allowlist;
+        let allow = Allowlist::new(&["jane@acme-corp.com".to_string()]).unwrap();
+        let e = Engine::new(test_pseudo(), crate::rules::default_rules()).with_allowlist(allow);
+        for text in [
+            "jane@acme-corp.com",
+            "jane%40acme-corp.com",
+            "Jane%40ACME-corp.com",
+            "https://a.test/?email=jane%40acme-corp.com",
+        ] {
+            assert_eq!(e.obfuscate(text), text, "{text}");
+        }
+        assert_ne!(e.obfuscate("john%40acme-corp.com"), "john%40acme-corp.com");
     }
 
     #[test]

@@ -206,8 +206,13 @@ pub fn pseudonymize_v6(addr: Ipv6Addr, p: &Pseudonymizer) -> Ipv6Addr {
 ///
 /// Matches dotted decimal; leading zeros are read as decimal, so `192.0.2.010` and
 /// `192.0.2.10` are one address with one replacement. Never-replaced addresses are not
-/// reported. A percent escape directly before an address is a boundary, so the address
-/// in `%2F192.0.2.10` is found.
+/// reported.
+///
+/// A percent escape directly before an address is a boundary, so the address in
+/// `%2F192.0.2.10` is found. When the escape's last digits and the text after it are an
+/// address together, that longer match wins and the address after the escape is not
+/// reported: `%201.2.3.4` reports `201.2.3.4`, while `%2010.0.0.1` reports `10.0.0.1`.
+/// Reported ranges never overlap.
 pub struct Ipv4Rule;
 
 impl Rule for Ipv4Rule {
@@ -216,34 +221,22 @@ impl Rule for Ipv4Rule {
     }
 
     fn detect(&self, text: &str) -> Vec<Range<usize>> {
-        // A percent escape directly before an address is a boundary. Its hex digits can
-        // run into the address (`%2010.0.0.1`), so the address after each escape is a
-        // candidate of its own.
-        let after_escapes = escape_ends(text)
-            .filter_map(|at| V4_AT_START.find(&text[at..]).map(|m| (at, at + m.end())));
-        let mut candidates: Vec<(usize, usize)> = V4_CANDIDATE
+        let mut out: Vec<Range<usize>> = V4_CANDIDATE
             .find_iter(text)
-            .map(|m| (m.start(), m.end()))
-            .chain(after_escapes)
+            .filter(|m| v4_at(text, m.start(), m.end(), false))
+            .map(|m| m.range())
             .collect();
-        candidates.sort_unstable();
-        candidates.dedup();
-        let mut out = Vec::new();
-        for (start, end) in candidates {
-            if !after_escape(text, start)
-                && char_before(text, start)
-                    .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
-            {
-                continue;
-            }
-            if char_after(text, end).is_some_and(|c| c.is_alphanumeric() || c == '_')
-                || dot_then_alnum(text, end)
-            {
-                continue;
-            }
-            if parse_v4_lenient(&text[start..end]).is_some_and(|a| !v4_never_replaced(a)) {
-                out.push(start..end);
-            }
+        // The hex digits of an escape can run into the address (`%2010.0.0.1`), so the
+        // address after each escape is a candidate of its own. It is used only where no
+        // address was found: the whole run wins when it is an address (`%201.2.3.4`).
+        let after_escapes: Vec<Range<usize>> = escape_ends(text)
+            .filter_map(|at| V4_AT_START.find(&text[at..]).map(|m| at..at + m.end()))
+            .filter(|r| v4_at(text, r.start, r.end, true))
+            .filter(|r| !out.iter().any(|o| o.start < r.end && r.start < o.end))
+            .collect();
+        if !after_escapes.is_empty() {
+            out.extend(after_escapes);
+            out.sort_unstable_by_key(|r| r.start);
         }
         out
     }
@@ -276,11 +269,31 @@ fn v6_at(text: &str, start: usize, run_end: usize) -> Option<Range<usize>> {
         .then_some(start..end)
 }
 
+/// Whether `text[start..end]` is a reported IPv4 address. `escaped`: a percent escape ends
+/// at `start` and is the boundary before the address.
+fn v4_at(text: &str, start: usize, end: usize, escaped: bool) -> bool {
+    if !escaped
+        && char_before(text, start).is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
+    {
+        return false;
+    }
+    if char_after(text, end).is_some_and(|c| c.is_alphanumeric() || c == '_')
+        || dot_then_alnum(text, end)
+    {
+        return false;
+    }
+    parse_v4_lenient(&text[start..end]).is_some_and(|a| !v4_never_replaced(a))
+}
+
 /// Detects and replaces IPv6 addresses.
 ///
 /// Every textual form of an address that [`Ipv6Addr`] parses is accepted; the canonical
-/// form is the parsed address, and the replacement is written in its compressed form. A
-/// percent escape directly before an address is a boundary, as for [`Ipv4Rule`].
+/// form is the parsed address, and the replacement is written in its compressed form.
+///
+/// A percent escape directly before an address is a boundary, as for [`Ipv4Rule`]. When the
+/// whole run of hex digits, colons and dots after the `%` is an address, that address wins:
+/// `%2001:db8::1` reports `2001:db8::1`, while `%3D2001:db8::1` reports `2001:db8::1` after
+/// the escape `%3D`.
 pub struct Ipv6Rule;
 
 impl Rule for Ipv6Rule {
@@ -292,12 +305,12 @@ impl Rule for Ipv6Rule {
         let mut out = Vec::new();
         for m in V6_RUN.find_iter(text) {
             // A run right after `%` starts with the hex digits of an escape, and the
-            // escape is a boundary: the address after it is tried first, then the run.
+            // escape is a boundary. The whole run wins when it is an address; the address
+            // after the escape is tried only when it is not.
             let escaped = m.start() + 2 <= m.end() && after_escape(text, m.start() + 2);
-            let mut starts = escaped
-                .then_some(m.start() + 2)
+            let mut starts = [m.start()]
                 .into_iter()
-                .chain([m.start()]);
+                .chain(escaped.then_some(m.start() + 2));
             if let Some(r) = starts.find_map(|start| v6_at(text, start, m.end())) {
                 out.push(r);
             }
@@ -400,7 +413,12 @@ mod tests {
         assert_eq!(found("x%3D2001:db8:42::17"), ["2001:db8:42::17"]);
         assert_eq!(found("a%2010.0.0.1"), ["10.0.0.1"]);
         assert_eq!(found("p=10.0.0.5%2C10.0.0.6"), ["10.0.0.5", "10.0.0.6"]);
-        assert_eq!(found("%20ab::1"), ["ab::1"]);
+        // The whole run wins when it is an address itself.
+        assert_eq!(found("%201.2.3.4"), ["201.2.3.4"]);
+        assert_eq!(detect_all("%201.2.3.4"), ["201.2.3.4"]);
+        assert_eq!(found("%2001:db8::1"), ["2001:db8::1"]);
+        assert_eq!(found("100%2001:db8::1"), ["2001:db8::1"]);
+        assert_eq!(found("%20ab::1"), ["20ab::1"]);
         assert_eq!(found("%2F2001:db8::1."), ["2001:db8::1"]);
         // The escape is a boundary before the address; the end is checked as before.
         for text in [
