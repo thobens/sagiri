@@ -69,17 +69,21 @@ fn after_letter_option(text: &str, at: usize) -> bool {
 
 /// The length of a port tail at `end`: a `.` and one to five digits that form a number of
 /// at most 65535, followed by the end of the text or a character that is not alphanumeric,
-/// `_` or `.` (`192.0.2.10.443 >` in tcpdump output). A single `.` followed by whitespace
-/// or the end of the text ends a sentence and is allowed (`to 192.0.2.10.443.`).
+/// `_` or `.` (`192.0.2.10.443 >` in tcpdump output). A single `.` followed by whitespace,
+/// a closing `)`, `]`, `"` or `'`, or the end of the text ends a sentence and is allowed
+/// (`to 192.0.2.10.443.`, `(see 192.0.2.10.443.)`).
 fn port_tail_len(text: &str, end: usize) -> Option<usize> {
     let rest = text[end..].strip_prefix('.')?;
     let digits = rest.bytes().take(6).take_while(u8::is_ascii_digit).count();
     if !(1..=5).contains(&digits) {
         return None;
     }
-    let sentence_end = rest[digits..]
-        .strip_prefix('.')
-        .is_some_and(|after| after.chars().next().is_none_or(char::is_whitespace));
+    let sentence_end = rest[digits..].strip_prefix('.').is_some_and(|after| {
+        after
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\''))
+    });
     if !sentence_end
         && char_after(rest, digits).is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
     {
@@ -89,11 +93,36 @@ fn port_tail_len(text: &str, end: usize) -> Option<usize> {
     (port <= 65535).then_some(1 + digits)
 }
 
-/// The run without a final `.` and one to five digits (an IPv6 address with a port tail).
+/// The run without a final `.` and one to five digits that form a number of at most 65535
+/// (an IPv6 address with a port tail).
 fn strip_v6_port(run: &str) -> Option<&str> {
-    let digits = run.bytes().rev().take_while(u8::is_ascii_digit).count();
-    let head = run[..run.len() - digits].strip_suffix('.')?;
-    (1..=5).contains(&digits).then_some(head)
+    let digits = run
+        .bytes()
+        .rev()
+        .take(6)
+        .take_while(u8::is_ascii_digit)
+        .count();
+    if !(1..=5).contains(&digits) {
+        return None;
+    }
+    let (head, port) = run.split_at(run.len() - digits);
+    let port: u32 = port.parse().ok()?;
+    (port <= 65535).then_some(head.strip_suffix('.')?)
+}
+
+/// The most trailing digits a label before an IPv6 address may have (`eth0:`, `vlan42:`).
+/// More digits are read as the first group of an address glued to a word, which is
+/// rejected: `x2001:db8::1`, `Remote2001:db8::1`.
+const LABEL_MAX_TRAILING_DIGITS: usize = 2;
+
+/// True if `label` is the label of `label:address`: ASCII letters and digits that start
+/// with a letter and end in at most [`LABEL_MAX_TRAILING_DIGITS`] digits.
+fn is_label(label: &str) -> bool {
+    let b = label.as_bytes();
+    let trailing_digits = b.iter().rev().take_while(|c| c.is_ascii_digit()).count();
+    b.first().is_some_and(u8::is_ascii_alphabetic)
+        && b.iter().all(u8::is_ascii_alphanumeric)
+        && trailing_digits <= LABEL_MAX_TRAILING_DIGITS
 }
 
 /// Parses dotted decimal, accepting leading zeros (read as decimal).
@@ -268,6 +297,10 @@ pub fn pseudonymize_v6(addr: Ipv6Addr, p: &Pseudonymizer) -> Ipv6Addr {
 /// it: `192.0.2.10.443 >` reports `192.0.2.10` and keeps `.443`. A further `.` and digit
 /// after the tail reject it, so `1.2.3.4.5.6` reports nothing; a `.` that ends a sentence
 /// does not.
+///
+/// Accepted false positives: a version with five parts whose first four are an address
+/// (`1.2.3.4.5` reports `1.2.3.4`), and a version after a single-letter option
+/// (`pkg -v1.2.3.4` reports `1.2.3.4`).
 pub struct Ipv4Rule;
 
 impl Rule for Ipv4Rule {
@@ -400,28 +433,45 @@ impl Rule for Ipv6Rule {
 
     fn detect(&self, text: &str) -> Vec<Range<usize>> {
         let mut out = Vec::new();
+        // The start of the word of ASCII letters and digits that the next run is in or
+        // after, kept up to date by scanning each byte once.
+        let bytes = text.as_bytes();
+        let (mut word_start, mut scanned) = (0, 0);
         for m in V6_RUN.find_iter(text) {
+            for (i, b) in bytes[scanned..m.start()].iter().enumerate() {
+                if !b.is_ascii_alphanumeric() {
+                    word_start = scanned + i + 1;
+                }
+            }
+            scanned = m.start();
             // A run right after `%` starts with the hex digits of an escape, and the
             // escape is a boundary. The whole run wins when it is an address, reported or
             // not (`%ff02::1`); the address after the escape is tried only when it is not.
             let escaped = m.start() + 2 <= m.end() && after_escape(text, m.start() + 2);
             // A label and its colon directly before an address (`IP Address:2001:db8::17`,
-            // `Remote:2001:db8::1`): the run starts after a letter, with the label's last
-            // letters if they are hex digits, then a single `:`. The address starts after
-            // that colon. A run that starts with `::` has no label.
-            let letters = m
+            // `Remote:2001:db8::1`, `eth0:2001:db8::17`, `Added:2001:db8::17`): the run
+            // holds the label's last characters if they are hex digits, then a single `:`.
+            // The address starts after that colon. A run that starts with `::` has no
+            // label. The label is the word up to the colon (see `is_label`), or a letter
+            // that is not ASCII directly before the colon.
+            let in_run = m
                 .as_str()
                 .bytes()
-                .take_while(u8::is_ascii_alphabetic)
+                .take_while(u8::is_ascii_alphanumeric)
                 .count();
-            let after_label = &m.as_str()[letters..];
+            let colon = m.start() + in_run;
+            let after_label = &text[colon..m.end()];
             let labelled = after_label.starts_with(':')
                 && !after_label.starts_with("::")
-                && char_before(text, m.start()).is_some_and(char::is_alphabetic);
+                && if word_start < colon {
+                    is_label(&text[word_start..colon])
+                } else {
+                    char_before(text, colon).is_some_and(char::is_alphabetic)
+                };
             let mut starts = [m.start()]
                 .into_iter()
                 .chain(escaped.then_some(m.start() + 2))
-                .chain(labelled.then_some(m.start() + letters + 1));
+                .chain(labelled.then_some(colon + 1));
             if let Some((r, a)) = starts.find_map(|start| v6_at(text, start, m.end()))
                 && !v6_kept(a)
             {
@@ -523,6 +573,7 @@ mod tests {
             "-h1.0.0.1x",
             "x2001:db8::1:",
             "Remote2001:db8::1",
+            "vlan123:db8::1",
             "\\x10.0.0.1",
             "a:12:30:45",
             "2001:db8::1.com",
@@ -654,6 +705,16 @@ mod tests {
             e.obfuscate("Remote:2001:db8::1"),
             format!("Remote:{}", a("2001:db8::1"))
         );
+        // Labels that end in a digit, and labels made of hex letters only.
+        for (text, label) in [
+            ("IPv6:2001:db8::17", "IPv6:"),
+            ("eth0:2001:db8::17", "eth0:"),
+            ("Added:2001:db8::17", "Added:"),
+            ("x Added:2001:db8::17", "x Added:"),
+        ] {
+            assert_eq!(found(text), ["2001:db8::17"], "{text}");
+            assert_eq!(e.obfuscate(text), format!("{label}{}", a("2001:db8::17")));
+        }
         // A single-letter option after a non-alphanumeric character.
         assert_eq!(found("--h10.0.0.5"), ["10.0.0.5"]);
     }
@@ -670,8 +731,21 @@ mod tests {
         let bare6 = e.obfuscate("2001:db8::1");
         assert_eq!(e.obfuscate("2001:db8::1.443"), format!("{bare6}.443"));
         assert_eq!(e.obfuscate("2001:db8::1:"), format!("{bare6}:"));
-        // Five dotted numbers are an address and a port when the first four are an address.
+        // Accepted false positives: five dotted numbers are an address and a port when the
+        // first four are an address, and a version after a single-letter option is an
+        // address (`pkg -v1.2.3.4`).
         assert_eq!(found("1.2.3.4.5"), ["1.2.3.4"]);
+        assert_eq!(found("pkg -v1.2.3.4"), ["1.2.3.4"]);
+        assert_eq!(
+            e.obfuscate("(see 192.0.2.10.443.)"),
+            format!("(see {bare}.443.)")
+        );
+        assert_eq!(found(r#""192.0.2.10.443.""#), ["192.0.2.10"]);
+        assert_eq!(found("[192.0.2.10.443.]"), ["192.0.2.10"]);
+        assert_eq!(found("'192.0.2.10.443.'"), ["192.0.2.10"]);
+        // The IPv6 port is at most 65535 as well.
+        assert_eq!(found("2001:db8::1.65535 x"), ["2001:db8::1"]);
+        assert!(detect_all("2001:db8::1.65536 x").is_empty());
         // A sentence may end after the port.
         assert_eq!(found("1.2.3.4.5."), ["1.2.3.4"]);
         assert_eq!(
