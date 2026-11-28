@@ -49,6 +49,47 @@ fn dot_then_alnum(text: &str, end: usize) -> bool {
     it.next() == Some('.') && it.next().is_some_and(char::is_alphanumeric)
 }
 
+/// True if one of the escapes `\n`, `\t` or `\r` (a backslash and a letter, as written in
+/// JSON and log lines) ends at `at`, so that `at` is a boundary.
+fn after_backslash_escape(text: &str, at: usize) -> bool {
+    let b = text.as_bytes();
+    at >= 2 && b[at - 2] == b'\\' && matches!(b[at - 1], b'n' | b't' | b'r')
+}
+
+/// True if a single-letter option (`-` and one ASCII letter, as in `mysql -h10.0.0.1`) ends
+/// at `at`: the `-` is at the start of the text or after a character that is not
+/// alphanumeric.
+fn after_letter_option(text: &str, at: usize) -> bool {
+    let b = text.as_bytes();
+    at >= 2
+        && b[at - 2] == b'-'
+        && b[at - 1].is_ascii_alphabetic()
+        && char_before(text, at - 2).is_none_or(|c| !c.is_alphanumeric())
+}
+
+/// The length of a port tail at `end`: a `.` and one to five digits that form a number of
+/// at most 65535, followed by the end of the text or a character that is neither
+/// alphanumeric nor `.` (`192.0.2.10.443 >` in tcpdump output).
+fn port_tail_len(text: &str, end: usize) -> Option<usize> {
+    let rest = text[end..].strip_prefix('.')?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if !(1..=5).contains(&digits) {
+        return None;
+    }
+    if char_after(rest, digits).is_some_and(|c| c.is_alphanumeric() || c == '.') {
+        return None;
+    }
+    let port: u32 = rest[..digits].parse().ok()?;
+    (port <= 65535).then_some(1 + digits)
+}
+
+/// The run without a final `.` and one to five digits (an IPv6 address with a port tail).
+fn strip_v6_port(run: &str) -> Option<&str> {
+    let digits = run.bytes().rev().take_while(u8::is_ascii_digit).count();
+    let head = run[..run.len() - digits].strip_suffix('.')?;
+    (1..=5).contains(&digits).then_some(head)
+}
+
 /// Parses dotted decimal, accepting leading zeros (read as decimal).
 pub(crate) fn parse_v4_lenient(s: &str) -> Option<Ipv4Addr> {
     let mut octets = [0u8; 4];
@@ -214,6 +255,12 @@ pub fn pseudonymize_v6(addr: Ipv6Addr, p: &Pseudonymizer) -> Ipv6Addr {
 /// reported: `%203.0.113.5` reports `203.0.113.5`, while `%2010.0.0.1` reports `10.0.0.1`.
 /// The longer match wins also when it is never replaced, so `%127.0.0.1` reports nothing.
 /// Reported ranges never overlap.
+///
+/// The escapes `\n`, `\t` and `\r` (`"\n10.0.0.1"` in a JSON log) and a single-letter
+/// option (`-h10.0.0.1`) are a boundary before an address as well. A port tail, a `.` and
+/// a number of at most 65535 as tcpdump and BSD `netstat` print it, is a boundary after
+/// it: `192.0.2.10.443 >` reports `192.0.2.10` and keeps `.443`. A further `.` and digit
+/// after the tail reject it, so `1.2.3.4.5.6` reports nothing.
 pub struct Ipv4Rule;
 
 impl Rule for Ipv4Rule {
@@ -263,12 +310,19 @@ impl Rule for Ipv4Rule {
 }
 
 /// The IPv6 address in the run `text[start..run_end]`, if the run is one, reported or not.
+///
+/// A run that does not parse is tried again without one trailing `:` (`ping`, error
+/// messages), without a final `.` and one to five digits (a port tail, as in tcpdump), and
+/// without both; the colon and the port stay out of the range.
 fn v6_at(text: &str, start: usize, run_end: usize) -> Option<(Range<usize>, Ipv6Addr)> {
     let run = &text[start..run_end];
     if run.bytes().filter(|&b| b == b':').count() < 2 {
         return None;
     }
-    if !after_escape(text, start) && char_before(text, start).is_some_and(char::is_alphanumeric) {
+    if !after_escape(text, start)
+        && !after_backslash_escape(text, start)
+        && char_before(text, start).is_some_and(char::is_alphanumeric)
+    {
         return None;
     }
     // Trailing dots are sentence punctuation, not part of the address.
@@ -277,19 +331,36 @@ fn v6_at(text: &str, start: usize, run_end: usize) -> Option<(Range<usize>, Ipv6
     if char_after(text, end).is_some_and(char::is_alphanumeric) || dot_then_alnum(text, end) {
         return None;
     }
-    Ipv6Addr::from_str(trimmed).ok().map(|a| (start..end, a))
+    let without_colon = trimmed.strip_suffix(':');
+    [Some(trimmed), without_colon]
+        .into_iter()
+        .flatten()
+        .flat_map(|s| [Some(s), strip_v6_port(s)])
+        .flatten()
+        .find_map(|s| {
+            Ipv6Addr::from_str(s)
+                .ok()
+                .map(|a| (start..start + s.len(), a))
+        })
 }
 
 /// The IPv4 address `text[start..end]`, if it is one between boundaries, reported or not.
 /// `escaped`: a percent escape ends at `start` and is the boundary before the address.
+///
+/// Besides a percent escape, the escapes `\n`, `\t` and `\r` and a single-letter option
+/// (`-h`) are a boundary before the address. A port tail after it (`.443`, see
+/// [`port_tail_len`]) is a boundary after it and stays out of the range.
 fn v4_at(text: &str, start: usize, end: usize, escaped: bool) -> Option<Ipv4Addr> {
     if !escaped
+        && !after_backslash_escape(text, start)
+        && !after_letter_option(text, start)
         && char_before(text, start).is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
     {
         return None;
     }
-    if char_after(text, end).is_some_and(|c| c.is_alphanumeric() || c == '_')
-        || dot_then_alnum(text, end)
+    if port_tail_len(text, end).is_none()
+        && (char_after(text, end).is_some_and(|c| c.is_alphanumeric() || c == '_')
+            || dot_then_alnum(text, end))
     {
         return None;
     }
@@ -306,6 +377,12 @@ fn v4_at(text: &str, start: usize, end: usize, escaped: bool) -> Option<Ipv4Addr
 /// `%2001:db8::1` reports `2001:db8::1`, while `%3D2001:db8::1` reports `2001:db8::1` after
 /// the escape `%3D`. That address wins also when it is never replaced, so `%ff02::1`
 /// reports nothing.
+///
+/// The escapes `\n`, `\t` and `\r` before an address are a boundary. A run that does not
+/// parse is tried without one trailing `:` (`from 2001:db8::17: icmp_seq=1`), without a
+/// port tail of a `.` and one to five digits (`2001:db8::17.443`), and, when it starts with
+/// a single `:` directly after a letter, without that colon (`IP Address:2001:db8::17`).
+/// The colon, the port and the label are kept.
 pub struct Ipv6Rule;
 
 impl Rule for Ipv6Rule {
@@ -320,9 +397,15 @@ impl Rule for Ipv6Rule {
             // escape is a boundary. The whole run wins when it is an address, reported or
             // not (`%ff02::1`); the address after the escape is tried only when it is not.
             let escaped = m.start() + 2 <= m.end() && after_escape(text, m.start() + 2);
+            // A run that starts with a single `:` directly after a letter is a label and
+            // its colon (`IP Address:2001:db8::17`); the address starts after the colon.
+            let labelled = m.as_str().starts_with(':')
+                && !m.as_str().starts_with("::")
+                && char_before(text, m.start()).is_some_and(char::is_alphabetic);
             let mut starts = [m.start()]
                 .into_iter()
-                .chain(escaped.then_some(m.start() + 2));
+                .chain(escaped.then_some(m.start() + 2))
+                .chain(labelled.then_some(m.start() + 1));
             if let Some((r, a)) = starts.find_map(|start| v6_at(text, start, m.end()))
                 && !v6_kept(a)
             {
@@ -398,7 +481,12 @@ mod tests {
     fn rejection_table() {
         for text in [
             "256.1.1.1",
-            "1.2.3.4.5",
+            "1.2.3.4.5.6",
+            "1.2.3.4.5.",
+            "1.2.3.4.5x",
+            "1.2.3.4.65536",
+            "1.2.3.4.123456",
+            "12:30:45",
             "v1.2.3.4",
             "libfoo-1.2.3.4.tar.gz",
             "12:34:56",
@@ -409,7 +497,12 @@ mod tests {
             "10.0.0.1_",
             "x2001:db8::1",
             "a.2001:db8::1",
-            "2001:db8::1:",
+            "2001:db8::1::",
+            "2001:db8::1.5.6",
+            "x-h10.0.0.1",
+            "--10.0.0.1x",
+            "\\x10.0.0.1",
+            "a:12:30:45",
             "2001:db8::1.com",
             "2001:db8::1.net",
             "2001:db8::1.org",
@@ -437,7 +530,7 @@ mod tests {
         // The escape is a boundary before the address; the end is checked as before.
         for text in [
             "%2F10.20.30.40x",
-            "%2F1.2.3.4.5",
+            "%2F1.2.3.4.5.6",
             "%2F2001:db8::1g",
             "%2G10.0.0.1",
         ] {
@@ -449,6 +542,103 @@ mod tests {
         assert_eq!(e.obfuscate("%2F10.20.30.40"), format!("%2F{bare}"));
         let bare6 = e.obfuscate("2001:db8:42::17");
         assert_eq!(e.obfuscate("x%3D2001:db8:42::17"), format!("x%3D{bare6}"));
+    }
+
+    #[test]
+    fn tool_formats_are_detected() {
+        let e = engine();
+        let a = |s: &str| e.obfuscate(s);
+        let cases = [
+            (
+                "IP 192.0.2.10.443 > 198.51.100.7.51514: Flags [S], seq 1, win 64240",
+                format!(
+                    "IP {}.443 > {}.51514: Flags [S], seq 1, win 64240",
+                    a("192.0.2.10"),
+                    a("198.51.100.7")
+                ),
+            ),
+            (
+                "IP6 2001:db8:42::17.443 > 2001:db8:42::99.51234: Flags [S]",
+                format!(
+                    "IP6 {}.443 > {}.51234: Flags [S]",
+                    a("2001:db8:42::17"),
+                    a("2001:db8:42::99")
+                ),
+            ),
+            (
+                "tcp4       0      0 10.20.30.40.22         *.*    LISTEN",
+                format!(
+                    "tcp4       0      0 {}.22         *.*    LISTEN",
+                    a("10.20.30.40")
+                ),
+            ),
+            (
+                "64 bytes from 2001:db8:42::17: icmp_seq=1 ttl=57 time=11.3 ms",
+                format!(
+                    "64 bytes from {}: icmp_seq=1 ttl=57 time=11.3 ms",
+                    a("2001:db8:42::17")
+                ),
+            ),
+            (
+                "X509v3 Subject Alternative Name: IP Address:2001:DB8:42:0:0:0:0:17",
+                format!(
+                    "X509v3 Subject Alternative Name: IP Address:{}",
+                    a("2001:db8:42::17")
+                ),
+            ),
+            (
+                r#""stdout":"10.20.30.40 web01\n10.20.30.41 web02\n""#,
+                format!(
+                    r#""stdout":"{} web01\n{} web02\n""#,
+                    a("10.20.30.40"),
+                    a("10.20.30.41")
+                ),
+            ),
+            (
+                "mysql -h10.20.30.40 -uroot",
+                format!("mysql -h{} -uroot", a("10.20.30.40")),
+            ),
+        ];
+        for (text, want) in cases {
+            assert_eq!(e.obfuscate(text), want, "{text}");
+            for original in [
+                "192.0.2.10",
+                "198.51.100.7",
+                "10.20.30.40",
+                "10.20.30.41",
+                "2001:db8:42::17",
+                "2001:DB8:42:0:0:0:0:17",
+                "2001:db8:42::99",
+            ] {
+                assert!(!want.contains(original), "{text}: {original}");
+            }
+        }
+        // The other escapes and the start of the text are boundaries as well.
+        assert_eq!(
+            found(r"a\t10.0.0.1\r2001:db8::5"),
+            ["10.0.0.1", "2001:db8::5"]
+        );
+        assert_eq!(found(r"\r10.0.0.2"), ["10.0.0.2"]);
+        assert_eq!(found("-h10.0.0.3"), ["10.0.0.3"]);
+        assert_eq!(found("(-h10.0.0.4)"), ["10.0.0.4"]);
+        // A run that starts with `::` is not a label and its colon.
+        assert_eq!(found("x::1:2"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn address_with_port_tail_maps_like_the_bare_address() {
+        let e = engine();
+        let bare = e.obfuscate("192.0.2.10");
+        assert_ne!(bare, "192.0.2.10");
+        assert_eq!(e.obfuscate("192.0.2.10.443"), format!("{bare}.443"));
+        assert_eq!(found("192.0.2.10.443"), ["192.0.2.10"]);
+        assert_eq!(found("192.0.2.10.65535 x"), ["192.0.2.10"]);
+        assert_eq!(found("%2F192.0.2.10.443"), ["192.0.2.10"]);
+        let bare6 = e.obfuscate("2001:db8::1");
+        assert_eq!(e.obfuscate("2001:db8::1.443"), format!("{bare6}.443"));
+        assert_eq!(e.obfuscate("2001:db8::1:"), format!("{bare6}:"));
+        // Five dotted numbers are an address and a port when the first four are an address.
+        assert_eq!(found("1.2.3.4.5"), ["1.2.3.4"]);
     }
 
     #[test]

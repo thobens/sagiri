@@ -1,7 +1,7 @@
 ---
 id: "0046"
 title: Detect IP addresses in the formats of common tools
-status: todo
+status: done
 depends_on: ["0004"]
 ---
 
