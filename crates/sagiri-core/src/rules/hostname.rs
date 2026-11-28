@@ -19,6 +19,19 @@ const AMBIGUOUS_TLDS: &[&str] = &[
     "work", "works", "world", "zip", "zone",
 ];
 
+/// The top-level domains under which a bare name is not reported, sorted. Not part of the
+/// supported API: it exists so that a test can check that `README.md` lists every entry.
+///
+/// ```
+/// use sagiri_core::rules::hostname::ambiguous_tlds;
+///
+/// assert!(ambiguous_tlds().contains(&"rs"));
+/// ```
+#[doc(hidden)]
+pub fn ambiguous_tlds() -> &'static [&'static str] {
+    AMBIGUOUS_TLDS
+}
+
 /// Well-known names from code that look like hostnames. Keep sorted, lower case.
 const NOT_HOSTNAMES: &[&str] = &[
     "env.local",

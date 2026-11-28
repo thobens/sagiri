@@ -1,8 +1,8 @@
 # Sagiri
 
 Sagiri obfuscates pasted text. It finds sensitive values such as IP addresses, URLs,
-hostnames, email addresses, card numbers, IBANs and phone numbers, and replaces each with a
-realistic-looking fake value. The same original always gets the same replacement, across
+hostnames, email addresses, card numbers, IBANs and phone numbers in international format,
+and replaces each with a realistic-looking fake value. The same original always gets the same replacement, across
 pastes and across sessions.
 
 Status: pre-MVP.
@@ -157,11 +157,6 @@ refuses a scheme it does not know, so no version reads a key under the wrong sch
 Exit codes: 0 success, 1 runtime error (for example input that is not valid UTF-8), 2 usage
 error.
 
-Known limitation: a bare hostname that ends in a top-level domain that is also a common
-file extension or identifier in code (`.rs`, `.py`, `.md`, `.zip`, `.id`, `.name`, `.sh`
-and similar) is not detected, so that `main.rs` and `user.name` stay untouched. The same
-name inside a URL is still replaced.
-
 ### `sagiri-cli`
 
 `sagiri-cli` never opens a UI. It reads text from the selected input, obfuscates it and
@@ -202,6 +197,105 @@ Exit codes: 0 success; 1 runtime error (input that is not valid UTF-8, a selecti
 holds files or no text, a clipboard that cannot be read or written, a key or config error);
 2 usage error (an invalid flag, or no `--in` with a terminal on stdin). On an error nothing
 is written to stdout.
+
+## What is replaced, and what is not
+
+Sagiri replaces values, not context. A replacement keeps some parts of the original on
+purpose, so that the text stays readable, and some values are not replaced at all. This
+section lists both. Read it before pasting something sensitive.
+
+The examples below were made with a test key. Another key gives other replacements; the
+parts that stay visible are the same.
+
+### What each kind keeps
+
+| Kind | Stays visible | Example |
+|---|---|---|
+| IPv4 address | The block: `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `100.64/10`, or public. `0/8`, `127/8` and `224.0.0.0` and above are not replaced. About one address per block maps to itself | `192.168.17.23` → `192.168.65.187` |
+| IPv6 address | Link-local: the first 64 bits. Unique-local: the first byte. Global (`2000::/3`): the first 3 bits. Others: the first 16 bits. `::`, `::1` and `ff00::/8` are not replaced | `fe80::1` → `fe80::77d9:3af1:b27b:92c4` |
+| Hostname | The suffix (`com`, `co.uk`, `internal`, ...), the number of labels, and the shape of each label: its length, which characters are letters or digits, the case, and every `-`. Names with a common parent share the replacement of the parent. `example.com`, `example.net`, `example.org` and names under `example`, `invalid`, `localhost` and `test` are not replaced | `db01.acme-corp.com` → `ob94.fase-efup.com` |
+| URL | Scheme, port, path, query keys and fragment. The host is replaced as a hostname or an IP address, the userinfo and the query values are replaced | `https://jane:s3cret@build.acme-corp.com:8443/reset/abc?token=abc123&lang=en#top` → `https://dedo:d6ramu@ovone.fase-efup.com:8443/reset/abc?token=elu432&lang=fa#top` |
+| Email address | The shape of the local part; the domain keeps what a hostname keeps | `jane@acme-corp.com` → `ekom@fase-efup.com` |
+| Card number | The brand prefix (1 to 4 digits), the number of digits and the grouping. The check digit is valid | `4111 1111 1111 1111` → `4304 2320 3316 5444` |
+| IBAN | The country code, the length, the grouping, which positions hold letters or digits, and the case. The check digits are valid | `CH93 0076 2011 6238 5295 7` → `CH48 4928 7579 3361 5768 6` |
+| Phone number | `+`, the country code, the number of digits and the grouping | `+41 79 123 45 67` → `+41 75 695 56 08` |
+| Term | The shape: length, case, spaces and punctuation inside the term | `Project Falcon` → `Olipumi Mesura` |
+
+IP addresses are written in canonical form, so their original spelling (leading zeros, a
+shortened IPv6 form) is not kept.
+
+### What the output always shows
+
+- **Which values repeat.** Equal values get equal replacements, in every paste and every
+  session. A reader sees which values repeat, how often, and which texts share a value.
+  The most frequent replacement stands for the most frequent original.
+- **How many values there were, and where.**
+- **Everything that is not replaced.** The words around a value often identify it.
+- **A way to test a guess.** Whoever can get text of their choice obfuscated with the same
+  key, for example by sending a document that is obfuscated and sent back, can obfuscate a
+  guess and compare the result. For small spaces, such as an address in `192.168/16`, a
+  short host label or a known list of names, that finds the original. With the key file
+  the same works without the user's help, so the key file is as sensitive as the values it
+  protects.
+
+### What is not replaced
+
+- **A host name without a dot**, such as `db01`, and a name whose last label is neither a
+  public suffix nor one of `local`, `internal`, `lan`, `corp`, `intranet`, `localdomain`
+  and `home.arpa`, such as `payments.default.svc`. Add such names to `terms` (see
+  [Configuration](#configuration)).
+- **A bare name under one of these top-level domains**, which are also file extensions or
+  words in code, such as `acme-corp.info` or `api.acme-corp.dev:443`: `.ac`, `.am`,
+  `.app`, `.audio`, `.auto`, `.bar`, `.box`, `.call`, `.cc`, `.cf`, `.city`, `.cloud`,
+  `.company`, `.contact`, `.date`, `.dev`, `.email`, `.events`, `.foo`, `.global`,
+  `.group`, `.host`, `.id`, `.in`, `.info`, `.int`, `.java`, `.la`, `.link`, `.live`,
+  `.map`, `.md`, `.media`, `.mk`, `.ml`, `.mov`, `.name`, `.network`, `.new`, `.next`,
+  `.now`, `.one`, `.online`, `.open`, `.page`, `.phone`, `.pl`, `.pm`, `.prod`, `.ps`,
+  `.pub`, `.py`, `.read`, `.rs`, `.run`, `.search`, `.services`, `.sh`, `.site`, `.so`,
+  `.space`, `.store`, `.stream`, `.style`, `.support`, `.swift`, `.team`, `.tf`, `.tools`,
+  `.top`, `.video`, `.work`, `.works`, `.world`, `.zip`, `.zone`. This keeps `main.rs` and
+  `user.name` intact, and also keeps `db01.prod`. The same name is replaced in a URL
+  (`https://acme-corp.info/`) and in an email address (`jane@acme-corp.dev`).
+- **The path and the fragment of a URL**, such as the token in
+  `https://build.acme-corp.com/reset/abc123def456` or in
+  `https://build.acme-corp.com/callback#access_token=abc123def456&token_type=bearer`. Only
+  the values that another rule finds in them are replaced (an address, a term). A query
+  part without `=` is kept as well: `https://build.acme-corp.com/x?abc123def456`.
+- **The query of a name without `scheme://`.** In `www.acme-corp.com/x?token=abc123` the
+  hostname is replaced and `abc123` stays.
+- **Phone numbers without `+` and a country code**, such as `0049 30 23125 123` or
+  `(415) 555-0132`.
+- **Card numbers of other brands** than Visa, Mastercard, American Express, Discover,
+  Diners Club, JCB, UnionPay and Maestro, such as `2200000000000004`, and **a spaced card
+  number directly next to another group of digits**, such as `4111 1111 1111 1111 123`.
+- **Digits after a phone number**, up to the 15 digits a phone number can have, are taken
+  as part of it. In `+41 79 123 45 67 4111 1111 1111 1111` the group `4111` is replaced
+  with the phone number, and the card number is not found, so `1111 1111 1111` stays.
+- **Other forms of a term.** A term is matched as written, ignoring case, as a whole word.
+  With the term `Falcon`, the plural `Falcons` and the compound `ProjectFalcon` stay; with
+  the term `Project Falcon`, `Project-Falcon`, `Project_Falcon` and `Project  Falcon` (two
+  spaces) stay. A term in a query key or in a query part without `=` stays too:
+  `https://build.acme-corp.com/?Falcon=1`. Add every form that matters to `terms`.
+- **An address directly after `_` or a letter**, such as `HOST_192.0.2.10` or
+  `ip192.0.2.10`. A single-letter option such as `-s192.0.2.10` is replaced.
+- **Text in a script that is written without spaces**, where a value follows a letter
+  directly, such as `服务器192.0.2.10上`, and **internationalised names**, such as
+  `jane@münchen.de` and `münchen.acme-corp.com`, of which no part is replaced. The
+  `xn--` form of the same name is replaced.
+- **Kinds that Sagiri does not know**: MAC addresses (`00:1a:2b:3c:4d:5e`), secrets and
+  tokens outside a URL (`Authorization: Bearer abc123def456`), person names, UUIDs, and
+  national identifiers such as social security numbers.
+
+### Settings that surprise
+
+- `hostname = false` in `[rules]` keeps only the names that stand on their own. The host of
+  a URL and the domain of an email address are still replaced:
+  `https://db01.acme-corp.com/x` still becomes `https://ob94.fase-efup.com/x`. To keep a
+  particular host, add it to `allow`.
+- In the findings list of the interactive UI (`Tab` moves there), a kind switched off with
+  `t` stays off for the following pastes, until it is switched on again with `t` or
+  everything is switched on with `a`. A single value kept with `Space` also stays kept
+  when it appears in a later paste.
 
 ## Session mode
 

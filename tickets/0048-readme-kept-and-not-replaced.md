@@ -1,7 +1,7 @@
 ---
 id: "0048"
 title: State in the README what each kind keeps and what is not replaced
-status: todo
+status: done
 depends_on: []
 ---
 

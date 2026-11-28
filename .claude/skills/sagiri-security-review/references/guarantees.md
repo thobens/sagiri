@@ -230,15 +230,15 @@ them in plain words:
 
 | Limit | Where it is documented |
 |---|---|
-| With the key, small value spaces such as IPv4 can be enumerated | `tickets/README.md` (Threat model) and the crate documentation of `sagiri-core`. `README.md` only says to keep the key private |
+| With the key, small value spaces such as IPv4 can be enumerated | `README.md` (What is replaced, and what is not), `tickets/README.md` (Threat model) and the crate documentation of `sagiri-core` |
 | Session mode: the original is on the clipboard between a copy and its replacement, and a clipboard manager may record it | `README.md` (Session mode) |
 | Session mode is no boundary against other software on the same machine | `README.md` (Session mode) |
 | Session mode: files, images and file names are not changed; text selected but not copied is pasted unchanged by a middle click unless `primary = "watch"` | `README.md` (Session mode) |
-| A bare hostname under a top-level domain that is also a common file extension or identifier is not detected | `README.md` (Known limitation) |
+| A bare hostname under a top-level domain that is also a common file extension or identifier is not detected | `README.md` (What is replaced, and what is not), with the complete list |
 | The config file holds the sensitive terms in plain text | `README.md` (Configuration) |
 | In the TUI the original is visible on screen | by design: it is the review screen |
 | Pasted text in memory is not zeroized, and may reach swap or a core dump | not documented; hardening only (out-of-scope adversary) |
-| Kinds on the backlog are not replaced: MAC addresses, secrets and tokens, national phone formats, national identifiers, person names, UUIDs | `tickets/README.md` (Backlog). `README.md` does not say it until ticket 0048 |
+| Kinds on the backlog are not replaced: MAC addresses, secrets and tokens, national phone formats, national identifiers, person names, UUIDs | `README.md` (What is replaced, and what is not) and `tickets/README.md` (Backlog) |
 | A hostname under a suffix whose status in the public suffix list changed may get a different replacement after an update | this file (G8). `README.md` says the opposite until ticket 0051 |
 
 Before relying on a row, open the document it names and check that the sentence is still
@@ -254,7 +254,6 @@ list when its ticket is merged.
 | Decision | Where this file states it | Ticket |
 |---|---|---|
 | An IP address inside a hostname (`192.0.2.10.nip.io`, `ip-192-0-2-10.eu.compute.internal`, `10.2.0.192.in-addr.arpa`) gets the replacement of the bare address. Today it is replaced as hostname labels: the number of digits of each part survives, and the result is not linked to the bare address | Leakage budget, row Hostname | 0070 (changes replacements: needs the scheme label of 0071) |
-| The user-facing `README.md` states the leakage budget: what each kind keeps, what is not replaced, and that a consistent mapping can be tested with chosen text. Today it names one limit for hostnames | Accepted limits | 0048 |
 | Sagiri follows the public suffix list; a person merges its updates. Today Renovate merges them automatically | G8 | 0051 |
 | The reference example of the tests and documents is an address of a documentation range. Today it is `172.55.0.1`, a public address | "Tests, examples and the repository" in `channels.md` | 0066 |
 
