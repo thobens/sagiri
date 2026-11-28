@@ -312,6 +312,12 @@ project decides: it becomes a row of the budget, an accepted limit, or a ticket.
 
   `tests/url_field_separator.rs` pins this. Ticket 0073 replaces the query values of the
   field after a cut URL.
+- **An IPv6 address after a label that ends in digits.** Since ticket 0046 a `label:` in
+  front of an IPv6 address is a boundary, but a label may end in at most two digits, so
+  that `x2001:db8::1` stays rejected. `vlan123:2001:db8::17`, `ens192:2001:db8::17` and
+  `web101:2001:db8::17` keep the address in the clear. A label that ends in `-` and hex
+  digits (`node-1:2001:db8::17`) has the digits read as part of the address: nothing
+  survives, but the label changes. Whether to detect these is not decided.
 - **A6 and core dumps.** The adversary table lists a core dump among the diagnostics; the
   accepted limits call a core dump of pasted text hardening for an out-of-scope
   adversary. Ticket 0062 (`LimitCORE=0` in the unit) covers session mode either way.
