@@ -293,8 +293,21 @@ project decides: it becomes a row of the budget, an accepted limit, or a ticket.
   `https://www.acme-corp.com,info@acme-corp.com` the URL therefore takes in the next field:
   `www.acme-corp.com,info` is replaced as userinfo and `acme-corp.com` as the host. Nothing
   stays in the clear, but `www.acme-corp.com` and the address `info@acme-corp.com` do not
-  get the replacements they get on their own (the domain does). Whether this becomes an accepted limit that the README states (ticket
-  0048 states the limits of a URL field) is not decided.
+  get the replacements they get on their own (the domain does). Whether this becomes an
+  accepted limit that the README states (ticket 0048 states the limits of a URL field) is
+  not decided.
+- **The field after a cut URL is on its own.** Since ticket 0044 a URL ends at a `,`, `;`
+  or `|` in its host, and the next field is detected as if it stood alone. Before, the URL
+  took it in and replaced its query values. Two cases now keep a query value in the clear
+  that was replaced before, and the same field alone keeps it as well:
+  - A URL without a scheme: the hostname rule replaces the host, the token stays.
+    `https://www.acme-corp.com;git.acme-corp.com/reset?token=s3cretvalue`
+  - A URL right after a letter or digit: the URL rule skips it as it skips `1https://...`
+    alone, the hostname rule replaces the host, the token stays.
+    `https://www.acme-corp.com;1https://git.acme-corp.com/?token=s3cretvalue`
+
+  Whether a query after a host without a scheme is replaced, and whether a URL after a
+  letter or digit is detected, is not decided. `tests/url_field_separator.rs` pins both.
 - **A6 and core dumps.** The adversary table lists a core dump among the diagnostics; the
   accepted limits call a core dump of pasted text hardening for an out-of-scope
   adversary. Ticket 0062 (`LimitCORE=0` in the unit) covers session mode either way.

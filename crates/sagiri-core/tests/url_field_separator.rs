@@ -78,3 +78,27 @@ fn url_in_the_next_field_is_replaced() {
     let out = e.obfuscate(cases[1].0);
     assert!(!out.contains("192.0.2.40"), "{}", cases[1].0);
 }
+
+/// Pins two open points of the security guarantees: the field after a cut URL is detected
+/// as if it stood alone, so these query values stay in the clear as they would alone.
+#[test]
+fn field_after_a_cut_url_is_on_its_own() {
+    let e = test_engine();
+    let git = e.obfuscate("git.acme-corp.com");
+    let www = e.obfuscate("https://www.acme-corp.com");
+    let cases = [
+        (
+            "https://www.acme-corp.com;git.acme-corp.com/reset?token=s3cretvalue",
+            format!("{www};{git}/reset?token=s3cretvalue"),
+        ),
+        (
+            "https://www.acme-corp.com;1https://git.acme-corp.com/?token=s3cretvalue",
+            format!("{www};1https://{git}/?token=s3cretvalue"),
+        ),
+    ];
+    for (text, want) in cases {
+        let field = text.split_once(';').unwrap().1;
+        assert_eq!(e.obfuscate(text), want, "{text}");
+        assert_eq!(want, format!("{www};{}", e.obfuscate(field)), "{text}");
+    }
+}
