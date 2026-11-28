@@ -168,17 +168,22 @@ impl Rule for PaymentCardRule {
                 i += 1;
                 continue;
             }
+            let (end, digits) = run_from(text, i);
+            // A contiguous run (no separator inside) next to `,` is a complete field, as in
+            // an unquoted CSV line: 13 to 19 digits that pass the Luhn check and carry a
+            // brand prefix are not a realistic decimal fraction. A grouped run keeps the
+            // comma guard.
+            let contiguous = end - i == digits;
+            let decimal_sep = |c: u8| c == b'.' || (c == b',' && !contiguous);
             // Not the fraction of a decimal number: `<digit>.` or `<digit>,` before.
-            let decimal_before =
-                i >= 2 && matches!(b[i - 1], b'.' | b',') && b[i - 2].is_ascii_digit();
+            let decimal_before = i >= 2 && decimal_sep(b[i - 1]) && b[i - 2].is_ascii_digit();
             // Not the tail of a longer hyphenated number: `<digit>-` before.
             let joined_before = i >= 2 && b[i - 1] == b'-' && b[i - 2].is_ascii_digit();
-            let (end, digits) = run_from(text, i);
             let next_alnum = text[end..]
                 .chars()
                 .next()
                 .is_some_and(char::is_alphanumeric);
-            let decimal_after = matches!(b.get(end), Some(b'.' | b','))
+            let decimal_after = b.get(end).is_some_and(|&c| decimal_sep(c))
                 && b.get(end + 1).is_some_and(u8::is_ascii_digit);
             // A number directly followed by `-<digit>` is part of something longer.
             let joined_after = hyphen_digit_at(b, end);
@@ -299,7 +304,6 @@ mod tests {
             "1234567890123456",
             "4111  1111 1111 1111",
             "12.4111111111111111",
-            "12,4111111111111111",
             "4111111111111111.5",
             "A4111111111111111",
             "41111111111111111111",
@@ -340,6 +344,30 @@ mod tests {
             assert_eq!(f.len(), 1, "{text}");
             assert_eq!(f[0].original, want);
         }
+    }
+
+    #[test]
+    fn card_between_commas_is_detected() {
+        let e = engine();
+        for text in [
+            "1001,4111111111111111,12/26",
+            "4111111111111111,123",
+            "7,4111111111111111",
+        ] {
+            let f = e.analyze(text);
+            assert_eq!(f.len(), 1, "{text}");
+            assert_eq!(f[0].original, "4111111111111111", "{text}");
+        }
+    }
+
+    #[test]
+    fn fraction_after_a_dot_is_still_rejected() {
+        assert!(engine().analyze("12.4111111111111111").is_empty());
+    }
+
+    #[test]
+    fn grouped_number_after_a_comma_is_still_rejected() {
+        assert!(engine().analyze("12,4111 1111 1111 1111").is_empty());
     }
 
     #[test]

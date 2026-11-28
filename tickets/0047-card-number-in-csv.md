@@ -1,7 +1,7 @@
 ---
 id: "0047"
 title: Detect a card number between commas
-status: todo
+status: done
 depends_on: ["0008"]
 ---
 
