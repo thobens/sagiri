@@ -45,6 +45,27 @@ fn trimmed_len(url: &str) -> usize {
     len
 }
 
+/// Ends `url` before the first `,`, `;` or `|` in the host and port of its authority, which
+/// starts at byte `auth_start`. Userinfo before the last `@` may hold them and is skipped.
+/// Returns the remaining URL and whether it was cut.
+fn cut_at_field_separator(url: &str, auth_start: usize) -> (&str, bool) {
+    let rest = &url[auth_start..];
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let host_start = authority.rfind('@').map_or(0, |i| i + 1);
+    match authority[host_start..].find([',', ';', '|']) {
+        Some(i) => (&url[..auth_start + host_start + i], true),
+        None => (url, false),
+    }
+}
+
+/// Whether the host and port of `authority` (after the last `@`) are empty.
+fn host_is_empty(authority: &str) -> bool {
+    authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, h)| h)
+        .is_empty()
+}
+
 impl Rule for UrlRule {
     fn kind(&self) -> Kind {
         Kind::Url
@@ -62,13 +83,15 @@ impl Rule for UrlRule {
                 continue;
             }
             let url = m.as_str();
-            let end = start + trimmed_len(url);
             let Some(sep) = url.find("://") else {
                 continue;
             };
-            if end > start + sep + 3 {
-                out.push(start..end);
+            let (url, cut) = cut_at_field_separator(url, sep + 3);
+            let len = trimmed_len(url);
+            if len <= sep + 3 || (cut && host_is_empty(&url[sep + 3..len])) {
+                continue;
             }
+            out.push(start..start + len);
         }
         out
     }
@@ -266,6 +289,49 @@ mod tests {
         ];
         for (text, want) in cases {
             assert_eq!(found(text), vec![want], "{text}");
+        }
+    }
+
+    #[test]
+    fn authority_ends_at_field_separator() {
+        for sep in [',', ';', '|'] {
+            let text = format!("https://www.acme-corp.com{sep}4111111111111111");
+            assert_eq!(UrlRule.detect(&text), vec![0..25], "{text}");
+            assert_eq!(found(&text), vec!["https://www.acme-corp.com"], "{text}");
+        }
+        assert_eq!(
+            found("https://www.acme-corp.com:8443,x"),
+            vec!["https://www.acme-corp.com:8443"]
+        );
+        assert_eq!(
+            found("https://www.acme-corp.com.;x"),
+            vec!["https://www.acme-corp.com"]
+        );
+        for text in [
+            "https://,x",
+            "https://|x",
+            "https://bob@;x",
+            "https://bob@.,x",
+        ] {
+            assert!(found(text).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn separator_in_password_is_kept_in_the_url() {
+        let text = "https://deploy:a,b;c@build.acme-corp.com/x";
+        assert_eq!(found(text), vec![text]);
+        assert_eq!(UrlRule.detect(text), vec![0..text.len()]);
+    }
+
+    #[test]
+    fn separator_after_the_authority_is_kept() {
+        for text in [
+            "https://acme-corp.com/a,b;c|d",
+            "https://acme-corp.com?a=1,2;3",
+            "https://acme-corp.com#a,b",
+        ] {
+            assert_eq!(found(text), vec![text]);
         }
     }
 

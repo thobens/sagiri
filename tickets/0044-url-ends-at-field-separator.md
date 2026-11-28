@@ -1,7 +1,7 @@
 ---
 id: "0044"
 title: End a URL's host at characters that cannot be part of it
-status: todo
+status: done
 depends_on: ["0006"]
 ---
 
