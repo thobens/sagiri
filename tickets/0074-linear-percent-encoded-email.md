@@ -1,7 +1,7 @@
 ---
 id: "0074"
 title: Make the percent-encoded email detection linear, and keep never-replaced addresses after an escape
-status: todo
+status: done
 depends_on: ["0045"]
 ---
 

@@ -212,6 +212,7 @@ pub fn pseudonymize_v6(addr: Ipv6Addr, p: &Pseudonymizer) -> Ipv6Addr {
 /// `%2F192.0.2.10` is found. When the escape's last digits and the text after it are an
 /// address together, that longer match wins and the address after the escape is not
 /// reported: `%203.0.113.5` reports `203.0.113.5`, while `%2010.0.0.1` reports `10.0.0.1`.
+/// The longer match wins also when it is never replaced, so `%127.0.0.1` reports nothing.
 /// Reported ranges never overlap.
 pub struct Ipv4Rule;
 
@@ -221,18 +222,30 @@ impl Rule for Ipv4Rule {
     }
 
     fn detect(&self, text: &str) -> Vec<Range<usize>> {
-        let mut out: Vec<Range<usize>> = V4_CANDIDATE
+        // Every address, reported or not: a never-replaced one still wins over the
+        // address after an escape inside it (`%127.0.0.1`).
+        let whole: Vec<(Range<usize>, Ipv4Addr)> = V4_CANDIDATE
             .find_iter(text)
-            .filter(|m| v4_at(text, m.start(), m.end(), false))
-            .map(|m| m.range())
+            .filter_map(|m| v4_at(text, m.start(), m.end(), false).map(|a| (m.range(), a)))
+            .collect();
+        let mut out: Vec<Range<usize>> = whole
+            .iter()
+            .filter(|(_, a)| !v4_never_replaced(*a))
+            .map(|(r, _)| r.clone())
             .collect();
         // The hex digits of an escape can run into the address (`%2010.0.0.1`), so the
         // address after each escape is a candidate of its own. It is used only where no
         // address was found: the whole run wins when it is an address (`%203.0.113.5`).
+        // `whole` is sorted by start and its ranges do not overlap, so a binary search
+        // finds the only range that can overlap a candidate starting at `r.start`.
+        let overlaps_whole = |r: &Range<usize>| {
+            let i = whole.partition_point(|(o, _)| o.end <= r.start);
+            whole.get(i).is_some_and(|(o, _)| o.start < r.end)
+        };
         let after_escapes: Vec<Range<usize>> = escape_ends(text)
             .filter_map(|at| V4_AT_START.find(&text[at..]).map(|m| at..at + m.end()))
-            .filter(|r| v4_at(text, r.start, r.end, true))
-            .filter(|r| !out.iter().any(|o| o.start < r.end && r.start < o.end))
+            .filter(|r| v4_at(text, r.start, r.end, true).is_some_and(|a| !v4_never_replaced(a)))
+            .filter(|r| !overlaps_whole(r))
             .collect();
         if !after_escapes.is_empty() {
             out.extend(after_escapes);
@@ -249,8 +262,8 @@ impl Rule for Ipv4Rule {
     }
 }
 
-/// The IPv6 address in the run `text[start..run_end]`, if the run is one.
-fn v6_at(text: &str, start: usize, run_end: usize) -> Option<Range<usize>> {
+/// The IPv6 address in the run `text[start..run_end]`, if the run is one, reported or not.
+fn v6_at(text: &str, start: usize, run_end: usize) -> Option<(Range<usize>, Ipv6Addr)> {
     let run = &text[start..run_end];
     if run.bytes().filter(|&b| b == b':').count() < 2 {
         return None;
@@ -264,25 +277,23 @@ fn v6_at(text: &str, start: usize, run_end: usize) -> Option<Range<usize>> {
     if char_after(text, end).is_some_and(char::is_alphanumeric) || dot_then_alnum(text, end) {
         return None;
     }
-    Ipv6Addr::from_str(trimmed)
-        .is_ok_and(|a| !v6_kept(a))
-        .then_some(start..end)
+    Ipv6Addr::from_str(trimmed).ok().map(|a| (start..end, a))
 }
 
-/// Whether `text[start..end]` is a reported IPv4 address. `escaped`: a percent escape ends
-/// at `start` and is the boundary before the address.
-fn v4_at(text: &str, start: usize, end: usize, escaped: bool) -> bool {
+/// The IPv4 address `text[start..end]`, if it is one between boundaries, reported or not.
+/// `escaped`: a percent escape ends at `start` and is the boundary before the address.
+fn v4_at(text: &str, start: usize, end: usize, escaped: bool) -> Option<Ipv4Addr> {
     if !escaped
         && char_before(text, start).is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
     {
-        return false;
+        return None;
     }
     if char_after(text, end).is_some_and(|c| c.is_alphanumeric() || c == '_')
         || dot_then_alnum(text, end)
     {
-        return false;
+        return None;
     }
-    parse_v4_lenient(&text[start..end]).is_some_and(|a| !v4_never_replaced(a))
+    parse_v4_lenient(&text[start..end])
 }
 
 /// Detects and replaces IPv6 addresses.
@@ -293,7 +304,8 @@ fn v4_at(text: &str, start: usize, end: usize, escaped: bool) -> bool {
 /// A percent escape directly before an address is a boundary, as for [`Ipv4Rule`]. When the
 /// whole run of hex digits, colons and dots after the `%` is an address, that address wins:
 /// `%2001:db8::1` reports `2001:db8::1`, while `%3D2001:db8::1` reports `2001:db8::1` after
-/// the escape `%3D`.
+/// the escape `%3D`. That address wins also when it is never replaced, so `%ff02::1`
+/// reports nothing.
 pub struct Ipv6Rule;
 
 impl Rule for Ipv6Rule {
@@ -305,13 +317,15 @@ impl Rule for Ipv6Rule {
         let mut out = Vec::new();
         for m in V6_RUN.find_iter(text) {
             // A run right after `%` starts with the hex digits of an escape, and the
-            // escape is a boundary. The whole run wins when it is an address; the address
-            // after the escape is tried only when it is not.
+            // escape is a boundary. The whole run wins when it is an address, reported or
+            // not (`%ff02::1`); the address after the escape is tried only when it is not.
             let escaped = m.start() + 2 <= m.end() && after_escape(text, m.start() + 2);
             let mut starts = [m.start()]
                 .into_iter()
                 .chain(escaped.then_some(m.start() + 2));
-            if let Some(r) = starts.find_map(|start| v6_at(text, start, m.end())) {
+            if let Some((r, a)) = starts.find_map(|start| v6_at(text, start, m.end()))
+                && !v6_kept(a)
+            {
                 out.push(r);
             }
         }
@@ -435,6 +449,27 @@ mod tests {
         assert_eq!(e.obfuscate("%2F10.20.30.40"), format!("%2F{bare}"));
         let bare6 = e.obfuscate("2001:db8:42::17");
         assert_eq!(e.obfuscate("x%3D2001:db8:42::17"), format!("x%3D{bare6}"));
+    }
+
+    #[test]
+    fn never_replaced_run_before_escape_is_kept() {
+        let e = engine();
+        for text in [
+            "%127.0.0.1",
+            "%255.255.255.255",
+            "%ff02::1",
+            "x%127.0.0.1",
+            "%224.0.0.251",
+            "%ff02::1:2",
+        ] {
+            assert!(
+                detect_all(text).is_empty(),
+                "{text}: {:?}",
+                detect_all(text)
+            );
+            assert_eq!(e.obfuscate(text), text);
+        }
+        assert_eq!(found("%2010.0.0.1"), ["10.0.0.1"]);
     }
 
     #[test]

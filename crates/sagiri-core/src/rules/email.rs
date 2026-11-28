@@ -23,53 +23,120 @@ fn is_local_char(c: char) -> bool {
 /// (RFC 5322, the characters outside `atext` other than `@`). Such an escape separates
 /// values, as in `a%40x.com%2Cb%40y.com`.
 fn is_separating_escape(hi: u8, lo: u8) -> bool {
-    let hex = |b: u8| char::from(b).to_digit(16);
-    let (Some(hi), Some(lo)) = (hex(hi), hex(lo)) else {
+    let (Some(hi), Some(lo)) = (hex_value(hi), hex_value(lo)) else {
         return false;
     };
-    let b = u8::try_from(hi * 16 + lo).unwrap_or(0);
+    // Two hex digits are at most 0xff, so this cannot overflow.
+    let b = hi * 16 + lo;
     b <= b' ' || b == 0x7f || b"\"(),:;<>[\\]".contains(&b)
+}
+
+/// The value of an ASCII hex digit.
+fn hex_value(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// What [`local_start`] needs to know about the text before an offset, kept up to date
+/// while the offset moves forward. Each byte is looked at once, however many separators a
+/// run of local-part characters holds, so that detection stays linear in the text.
+struct Scan<'a> {
+    bytes: &'a [u8],
+    /// The offset that the fields below describe.
+    pos: usize,
+    /// Start of the run of local-part characters that ends at `pos`.
+    run_start: usize,
+    /// End of the last `..` that ends at or before `pos`.
+    dots_end: Option<usize>,
+    /// Offset of the `%` of the last separating escape that ends at or before `pos`.
+    escape: Option<usize>,
+}
+
+impl<'a> Scan<'a> {
+    fn new(text: &'a str) -> Self {
+        Scan {
+            bytes: text.as_bytes(),
+            pos: 0,
+            run_start: 0,
+            dots_end: None,
+            escape: None,
+        }
+    }
+
+    /// Moves to `end`. Moving back starts over from the start of the text, which is
+    /// correct but not linear; [`EmailRule::detect`] only moves forward.
+    fn advance_to(&mut self, end: usize) {
+        if end < self.pos {
+            (self.pos, self.run_start, self.dots_end, self.escape) = (0, 0, None, None);
+        }
+        let b = self.bytes;
+        for i in self.pos..end {
+            // Every local-part character is ASCII, so no byte of a multi-byte character
+            // is one.
+            if !is_local_char(char::from(b[i])) {
+                self.run_start = i + 1;
+            }
+            if i >= 1 && b[i - 1] == b'.' && b[i] == b'.' {
+                self.dots_end = Some(i + 1);
+            }
+            if i >= 2 && b[i - 2] == b'%' && is_separating_escape(b[i - 1], b[i]) {
+                self.escape = Some(i - 2);
+            }
+        }
+        self.pos = end;
+    }
 }
 
 /// Start of the longest valid local part that ends at `end`, as a byte offset into `text`.
 /// `None` if there is none, or if it would start before `floor`, the end of the previous
-/// address.
+/// address. Moves `scan` to `end`.
 ///
 /// Only to keep apart from the previous address does the local part start after a
 /// separating escape ([`is_separating_escape`]): the last one at or after `floor`. An
 /// address on its own keeps every escape in its run (`x%20jane@acme.com`).
-fn local_start(text: &str, end: usize, floor: usize) -> Option<usize> {
-    let run_start = text[..end]
-        .char_indices()
-        .rev()
-        .take_while(|&(_, c)| is_local_char(c))
-        .last()
-        .map_or(end, |(i, _)| i);
-    if let Some(start) = local_from(text, run_start, end, false).filter(|&s| s >= floor) {
+fn local_start(text: &str, end: usize, floor: usize, scan: &mut Scan<'_>) -> Option<usize> {
+    scan.advance_to(end);
+    let run_start = scan.run_start;
+    if let Some(start) =
+        local_from(text, run_start, end, scan.dots_end, false).filter(|&s| s >= floor)
+    {
         return Some(start);
     }
     if run_start >= floor {
         return None;
     }
-    // The run is ASCII, so every byte offset in it is a character boundary.
-    let bytes = text.as_bytes();
-    (floor..end.saturating_sub(2))
-        .rev()
-        .find(|&i| bytes[i] == b'%' && is_separating_escape(bytes[i + 1], bytes[i + 2]))
-        .and_then(|i| local_from(text, i + 3, end, true))
+    // `floor` is after the start of the run, so an escape at or after it is in the run.
+    scan.escape
+        .filter(|&i| i >= floor)
+        .and_then(|i| local_from(text, i + 3, end, scan.dots_end, true))
 }
 
-/// The local part in the run `text[run_start..end]`. `after_escape`: the run starts right
-/// after a separating escape, which is a boundary.
-fn local_from(text: &str, run_start: usize, end: usize, after_escape: bool) -> Option<usize> {
-    let run = &text[run_start..end];
-    // Everything up to the last `..` is out, then leading dots.
-    let skip = run.rfind("..").map_or(0, |i| i + 2);
-    let tail = run[skip..].trim_start_matches('.');
-    if tail.is_empty() || tail.ends_with('.') || tail.len() > 64 {
+/// The local part in the run `text[run_start..end]`. `dots_end`: the end of the last `..`
+/// that ends at or before `end`. `after_escape`: the run starts right after a separating
+/// escape, which is a boundary.
+fn local_from(
+    text: &str,
+    run_start: usize,
+    end: usize,
+    dots_end: Option<usize>,
+    after_escape: bool,
+) -> Option<usize> {
+    // The run is ASCII, so every byte offset in it is a character boundary.
+    let bytes = text.as_bytes();
+    // Everything up to the last `..` in the run is out, then leading dots.
+    let mut start = dots_end
+        .filter(|&d| d >= run_start + 2)
+        .unwrap_or(run_start);
+    while start < end && bytes[start] == b'.' {
+        start += 1;
+    }
+    if start == end || bytes[end - 1] == b'.' || end - start > 64 {
         return None;
     }
-    let start = end - tail.len();
     // A run that starts inside a word (`müller@`) is not an address.
     if start == run_start
         && !after_escape
@@ -113,8 +180,14 @@ impl Rule for EmailRule {
     fn detect(&self, text: &str) -> Vec<Range<usize>> {
         let mut out = Vec::new();
         let mut last_end = 0;
+        // Both scans only move forward: separators come in text order, and so do the ends
+        // of the runs after an encoded address. `run` is the last such run, as
+        // (start, end); every byte in it is a local-part character.
+        let mut scan = Scan::new(text);
+        let mut ahead = Scan::new(text);
+        let mut run = (0, 0);
         for (at, sep) in separators(text) {
-            let Some(start) = local_start(text, at, last_end) else {
+            let Some(start) = local_start(text, at, last_end, &mut scan) else {
                 continue;
             };
             let Some(m) = DOMAIN.find(&text[at + sep.len()..]) else {
@@ -125,9 +198,12 @@ impl Rule for EmailRule {
             // `a%40b.com@c.org` is one address whose local part holds an escape: the local
             // part of the later `@` address would reach back before `end`.
             if sep == ENCODED_AT {
-                let rest = text[end..].trim_start_matches(is_local_char);
-                if rest.starts_with('@')
-                    && local_start(text, text.len() - rest.len(), end).is_none()
+                if !(run.0..=run.1).contains(&end) {
+                    let rest = text[end..].trim_start_matches(is_local_char);
+                    run = (end, text.len() - rest.len());
+                }
+                if text[run.1..].starts_with('@')
+                    && local_start(text, run.1, end, &mut ahead).is_none()
                 {
                     continue;
                 }

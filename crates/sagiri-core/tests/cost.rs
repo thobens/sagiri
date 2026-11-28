@@ -45,6 +45,11 @@ fn worst_case_inputs_finish() {
             build("a://b", ";://", ""),
         ),
         ("file extensions", build("acme-corp.com", ".log", "")),
+        ("encoded email separators", build("", "a%40", "")),
+        (
+            "encoded email list",
+            build("?to=", "jane.doe%40acme-corp.com%2C", "x"),
+        ),
     ];
     for (name, text) in cases {
         let t = Instant::now();
