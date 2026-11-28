@@ -353,6 +353,8 @@ mod tests {
             "1001,4111111111111111,12/26",
             "4111111111111111,123",
             "7,4111111111111111",
+            "amount 12.50,4111111111111111",
+            "12,4111111111111111",
         ] {
             let f = e.analyze(text);
             assert_eq!(f.len(), 1, "{text}");
@@ -368,6 +370,11 @@ mod tests {
     #[test]
     fn grouped_number_after_a_comma_is_still_rejected() {
         assert!(engine().analyze("12,4111 1111 1111 1111").is_empty());
+    }
+
+    #[test]
+    fn grouped_number_before_a_comma_and_digit_is_still_rejected() {
+        assert!(engine().analyze("4111 1111 1111 1111,5").is_empty());
     }
 
     #[test]
