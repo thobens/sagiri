@@ -432,7 +432,10 @@ phone = false
   subdomain wildcards (`*.github.com` matches `api.github.com` but not `github.com`), or IP
   networks in CIDR notation. An allowed value is checked as a whole: `github.com` keeps
   `https://github.com/org/repo` but not `api.github.com`. In an email address an allowed
-  domain is kept and the local part is still replaced.
+  domain is kept and the local part is still replaced. A wildcard or a network covers
+  only a hostname or an IP address, also as the host of a URL or the domain of an email
+  address; the userinfo, path, query and fragment of the URL and the local part of the
+  address are still replaced. A query value that is an allowed value as a whole is kept.
 - `terms` are matched literally, ignoring case, as whole words. They need at least two
   and at most 1000 characters.
 - `[rules]` accepts `term`, `url`, `email`, `ipv4`, `ipv6`, `hostname`, `payment_card`,

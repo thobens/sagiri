@@ -428,6 +428,17 @@ fn locate(table: &toml::de::DeTable<'_>, offset: usize) -> Option<(String, &'sta
     None
 }
 
+/// True if `s` is labels of letters, digits, `-` and `_` joined by dots, with no empty
+/// label. The caller strips a trailing dot.
+fn is_hostname(s: &str) -> bool {
+    s.split('.').all(|label| {
+        !label.is_empty()
+            && label
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+    })
+}
+
 enum Entry {
     /// Lower-case text and its address, if it is one.
     Exact(String, Option<IpAddr>),
@@ -560,8 +571,10 @@ impl Allowlist {
     /// True if the whole `value` is covered by an entry.
     ///
     /// The comparison ignores ASCII case, a trailing dot of a hostname for wildcards, and
-    /// the spelling of an IP address. A wildcard `*.d` covers every value that ends in
-    /// `.d`.
+    /// the spelling of an IP address. A wildcard `*.d` covers every hostname that ends in
+    /// `.d`: a value with anything but labels of letters, digits, `-` and `_` joined by
+    /// dots is never covered by a wildcard. A network covers a value only if the whole
+    /// value is an IP address.
     ///
     /// ```
     /// use sagiri_core::config::Allowlist;
@@ -570,6 +583,7 @@ impl Allowlist {
     /// assert!(allow.matches("2001:DB8:0:0::1"));
     /// assert!(allow.matches("api.example.net."));
     /// assert!(!allow.matches("example.net"));
+    /// assert!(!allow.matches("jane@api.example.net"));
     /// assert!(!Allowlist::empty().matches("api.example.net"));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -582,7 +596,9 @@ impl Allowlist {
         let ip = parse_ip(value);
         self.entries.iter().any(|e| match e {
             Entry::Exact(s, eip) => *s == lower || (ip.is_some() && ip == *eip),
-            Entry::Subdomains(suffix) => host.len() > suffix.len() && host.ends_with(suffix),
+            Entry::Subdomains(suffix) => {
+                host.len() > suffix.len() && host.ends_with(suffix) && is_hostname(host)
+            }
             Entry::Network(net, bits) => ip.is_some_and(|a| in_network(a, *net, *bits)),
         })
     }
@@ -804,6 +820,34 @@ phone = false
         assert!(!net.matches("10.21.0.1"));
         assert!(!net.matches("example.com"));
         assert!(!Allowlist::empty().matches("10.0.0.1"));
+    }
+
+    #[test]
+    fn wildcard_covers_hostnames_only() {
+        let wild = Allowlist::new(&["*.github.com".to_string()]).unwrap();
+        assert!(wild.matches("api.github.com"));
+        assert!(wild.matches("API.GitHub.com."));
+        for not in [
+            "jane@users.noreply.github.com",
+            "https://a.test/?x=api.github.com",
+            "https://a.test/#raw.github.com",
+            "x=api.github.com",
+            "a.test/api.github.com",
+            "a.test:api.github.com",
+            "a..api.github.com",
+            "api.github.com..",
+        ] {
+            assert!(!wild.matches(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn network_covers_addresses_only() {
+        let net = Allowlist::new(&["10.20.0.0/16".to_string()]).unwrap();
+        assert!(net.matches("10.20.3.4"));
+        for not in ["http://10.20.3.4/", "10.20.3.4:80", "user@10.20.3.4"] {
+            assert!(!net.matches(not), "{not}");
+        }
     }
 
     #[test]

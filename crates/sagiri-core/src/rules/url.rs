@@ -161,7 +161,8 @@ fn replace_query(query: &str, ctx: &Context<'_>) -> String {
         .map(|pair| match pair.split_once('=') {
             Some((key, value)) if !value.is_empty() => {
                 let mut new = ctx.nested(value);
-                if new == value {
+                // An allowed value is kept; anything else no rule changed is mimicked.
+                if new == value && !ctx.is_allowed(value) {
                     new = mimic_keeping_escapes(ctx.pseudo(), "url-query", value);
                 }
                 format!("{key}={new}")

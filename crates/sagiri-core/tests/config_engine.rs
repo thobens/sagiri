@@ -52,6 +52,48 @@ fn allowlist_keeps_values() {
 }
 
 #[test]
+fn wildcard_keeps_domain_and_replaces_local_part() {
+    let e = engine(&Config {
+        allow: strings(&["*.github.com"]),
+        ..Config::default()
+    });
+    let out = e.obfuscate("jane-doe@users.noreply.github.com");
+    assert!(out.ends_with("@users.noreply.github.com"), "{out}");
+    assert!(!out.starts_with("jane-doe"), "{out}");
+}
+
+#[test]
+fn wildcard_does_not_keep_a_url_by_its_tail() {
+    let e = engine(&Config {
+        allow: strings(&["*.github.com"]),
+        ..Config::default()
+    });
+    let out = e.obfuscate(
+        "https://deploy:hunter2@build.acme-corp.com/?token=abc123&upstream=api.github.com",
+    );
+    for gone in ["hunter2", "build.acme-corp.com", "abc123"] {
+        assert!(!out.contains(gone), "{gone} in {out}");
+    }
+    assert!(out.contains("api.github.com"), "{out}");
+}
+
+#[test]
+fn query_value_that_is_not_allowed_is_replaced() {
+    let e = engine(&Config {
+        allow: strings(&["*.github.com"]),
+        ..Config::default()
+    });
+    let out = e.obfuscate("https://api.github.com/?upstream=build.acme-corp.com&id=abc123");
+    assert!(
+        out.starts_with("https://api.github.com/?upstream="),
+        "{out}"
+    );
+    for gone in ["build.acme-corp.com", "abc123"] {
+        assert!(!out.contains(gone), "{gone} in {out}");
+    }
+}
+
+#[test]
 fn allowing_a_domain_does_not_allow_its_subdomains() {
     let e = engine(&Config {
         allow: strings(&["github.com"]),

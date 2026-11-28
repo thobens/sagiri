@@ -1,7 +1,7 @@
 ---
 id: "0042"
 title: Apply wildcard and network allow entries to hostnames and addresses only
-status: todo
+status: done
 depends_on: ["0012"]
 ---
 
