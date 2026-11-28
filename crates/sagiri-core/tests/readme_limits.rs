@@ -19,13 +19,19 @@ fn ambiguous_tld_item() -> &'static str {
     &rest[..end]
 }
 
-/// Every code span of the form `` `.tld` `` in `text`.
+/// Every code span of the form `` `.tld` `` in `text`, where `tld` is lower-case ASCII
+/// letters, digits and `-`.
 fn listed_tlds(text: &str) -> BTreeSet<&str> {
     text.split('`')
         .skip(1)
         .step_by(2)
         .filter_map(|span| span.strip_prefix('.'))
-        .filter(|tld| !tld.is_empty() && tld.bytes().all(|b| b.is_ascii_lowercase()))
+        .filter(|tld| {
+            !tld.is_empty()
+                && tld
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
         .collect()
 }
 
