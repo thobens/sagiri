@@ -140,7 +140,8 @@ Adversaries: A1 (benefits from every miss), A4 (provokes misses).
   selection is cleared and the user is told. If clearing fails too, the user is told that
   the original is still there.
 - A text read that fails or times out counts as "cannot be replaced". Only a selection
-  whose owner offers no text target is left alone. One exception: where it cannot be told
+  whose owner offers no text target, and a selection without an owner (an empty
+  clipboard, which holds nothing to leave), are left alone. One exception: where it cannot be told
   whether the selection has an owner (the X connection, an atom lookup or the owner
   request fails, or `WAYLAND_DISPLAY` is set), a text read that finds no text counts as
   "no text" and the selection is left alone.
