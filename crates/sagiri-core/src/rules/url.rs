@@ -550,12 +550,15 @@ mod tests {
     }
 
     #[test]
-    fn escape_boundary_does_not_cover_ip_rules() {
-        // Known limitation: the IPv4 rule treats `C` in `%2C` as a word character.
+    fn escape_boundary_covers_ip_rules() {
         let e = engine();
         let a = e.obfuscate("10.0.0.5");
+        let b = e.obfuscate("10.0.0.6");
         let out = e.obfuscate("http://localhost/?p=10.0.0.5%2C10.0.0.6");
-        assert_eq!(out, format!("http://localhost/?p={a}%2C10.0.0.6"));
+        assert_eq!(out, format!("http://localhost/?p={a}%2C{b}"));
+        let c = e.obfuscate("2001:db8:42::17");
+        let out = e.obfuscate("http://localhost/?p=x%3D2001:db8:42::17");
+        assert_eq!(out, format!("http://localhost/?p=x%3D{c}"));
     }
 
     #[test]

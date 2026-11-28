@@ -13,7 +13,27 @@ use crate::rule::{Context, Kind, Rule};
 static V4_CANDIDATE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}").expect("regex"));
 
+static V4_AT_START: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}").expect("regex")
+});
+
 static V6_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[0-9A-Fa-f:.]+").expect("regex"));
+
+/// Byte offsets right after each percent escape (`%` and two hex digits) in `text`.
+fn escape_ends(text: &str) -> impl Iterator<Item = usize> + '_ {
+    let b = text.as_bytes();
+    (0..b.len().saturating_sub(2))
+        .filter(move |&i| {
+            b[i] == b'%' && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit()
+        })
+        .map(|i| i + 3)
+}
+
+/// True if a percent escape ends at `at`, so that `at` is a boundary.
+fn after_escape(text: &str, at: usize) -> bool {
+    let b = text.as_bytes();
+    at >= 3 && b[at - 3] == b'%' && b[at - 2].is_ascii_hexdigit() && b[at - 1].is_ascii_hexdigit()
+}
 
 fn char_before(text: &str, at: usize) -> Option<char> {
     text[..at].chars().next_back()
@@ -186,7 +206,8 @@ pub fn pseudonymize_v6(addr: Ipv6Addr, p: &Pseudonymizer) -> Ipv6Addr {
 ///
 /// Matches dotted decimal; leading zeros are read as decimal, so `192.0.2.010` and
 /// `192.0.2.10` are one address with one replacement. Never-replaced addresses are not
-/// reported.
+/// reported. A percent escape directly before an address is a boundary, so the address
+/// in `%2F192.0.2.10` is found.
 pub struct Ipv4Rule;
 
 impl Rule for Ipv4Rule {
@@ -195,10 +216,23 @@ impl Rule for Ipv4Rule {
     }
 
     fn detect(&self, text: &str) -> Vec<Range<usize>> {
+        // A percent escape directly before an address is a boundary. Its hex digits can
+        // run into the address (`%2010.0.0.1`), so the address after each escape is a
+        // candidate of its own.
+        let after_escapes = escape_ends(text)
+            .filter_map(|at| V4_AT_START.find(&text[at..]).map(|m| (at, at + m.end())));
+        let mut candidates: Vec<(usize, usize)> = V4_CANDIDATE
+            .find_iter(text)
+            .map(|m| (m.start(), m.end()))
+            .chain(after_escapes)
+            .collect();
+        candidates.sort_unstable();
+        candidates.dedup();
         let mut out = Vec::new();
-        for m in V4_CANDIDATE.find_iter(text) {
-            let (start, end) = (m.start(), m.end());
-            if char_before(text, start).is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
+        for (start, end) in candidates {
+            if !after_escape(text, start)
+                && char_before(text, start)
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
             {
                 continue;
             }
@@ -207,7 +241,7 @@ impl Rule for Ipv4Rule {
             {
                 continue;
             }
-            if parse_v4_lenient(m.as_str()).is_some_and(|a| !v4_never_replaced(a)) {
+            if parse_v4_lenient(&text[start..end]).is_some_and(|a| !v4_never_replaced(a)) {
                 out.push(start..end);
             }
         }
@@ -222,10 +256,31 @@ impl Rule for Ipv4Rule {
     }
 }
 
+/// The IPv6 address in the run `text[start..run_end]`, if the run is one.
+fn v6_at(text: &str, start: usize, run_end: usize) -> Option<Range<usize>> {
+    let run = &text[start..run_end];
+    if run.bytes().filter(|&b| b == b':').count() < 2 {
+        return None;
+    }
+    if !after_escape(text, start) && char_before(text, start).is_some_and(char::is_alphanumeric) {
+        return None;
+    }
+    // Trailing dots are sentence punctuation, not part of the address.
+    let trimmed = run.trim_end_matches('.');
+    let end = start + trimmed.len();
+    if char_after(text, end).is_some_and(char::is_alphanumeric) || dot_then_alnum(text, end) {
+        return None;
+    }
+    Ipv6Addr::from_str(trimmed)
+        .is_ok_and(|a| !v6_kept(a))
+        .then_some(start..end)
+}
+
 /// Detects and replaces IPv6 addresses.
 ///
 /// Every textual form of an address that [`Ipv6Addr`] parses is accepted; the canonical
-/// form is the parsed address, and the replacement is written in its compressed form.
+/// form is the parsed address, and the replacement is written in its compressed form. A
+/// percent escape directly before an address is a boundary, as for [`Ipv4Rule`].
 pub struct Ipv6Rule;
 
 impl Rule for Ipv6Rule {
@@ -236,22 +291,15 @@ impl Rule for Ipv6Rule {
     fn detect(&self, text: &str) -> Vec<Range<usize>> {
         let mut out = Vec::new();
         for m in V6_RUN.find_iter(text) {
-            let start = m.start();
-            if m.as_str().bytes().filter(|&b| b == b':').count() < 2 {
-                continue;
-            }
-            if char_before(text, start).is_some_and(char::is_alphanumeric) {
-                continue;
-            }
-            // Trailing dots are sentence punctuation, not part of the address.
-            let trimmed = m.as_str().trim_end_matches('.');
-            let end = start + trimmed.len();
-            if char_after(text, end).is_some_and(char::is_alphanumeric) || dot_then_alnum(text, end)
-            {
-                continue;
-            }
-            if Ipv6Addr::from_str(trimmed).is_ok_and(|a| !v6_kept(a)) {
-                out.push(start..end);
+            // A run right after `%` starts with the hex digits of an escape, and the
+            // escape is a boundary: the address after it is tried first, then the run.
+            let escaped = m.start() + 2 <= m.end() && after_escape(text, m.start() + 2);
+            let mut starts = escaped
+                .then_some(m.start() + 2)
+                .into_iter()
+                .chain([m.start()]);
+            if let Some(r) = starts.find_map(|start| v6_at(text, start, m.end())) {
+                out.push(r);
             }
         }
         out
@@ -344,6 +392,31 @@ mod tests {
         ] {
             assert!(detect_all(text).is_empty(), "{text}");
         }
+    }
+
+    #[test]
+    fn escape_is_a_boundary() {
+        assert_eq!(found("%2F10.20.30.40"), ["10.20.30.40"]);
+        assert_eq!(found("x%3D2001:db8:42::17"), ["2001:db8:42::17"]);
+        assert_eq!(found("a%2010.0.0.1"), ["10.0.0.1"]);
+        assert_eq!(found("p=10.0.0.5%2C10.0.0.6"), ["10.0.0.5", "10.0.0.6"]);
+        assert_eq!(found("%20ab::1"), ["ab::1"]);
+        assert_eq!(found("%2F2001:db8::1."), ["2001:db8::1"]);
+        // The escape is a boundary before the address; the end is checked as before.
+        for text in [
+            "%2F10.20.30.40x",
+            "%2F1.2.3.4.5",
+            "%2F2001:db8::1g",
+            "%2G10.0.0.1",
+        ] {
+            assert!(detect_all(text).is_empty(), "{text}");
+        }
+        let e = engine();
+        let bare = e.obfuscate("10.20.30.40");
+        assert_ne!(bare, "10.20.30.40");
+        assert_eq!(e.obfuscate("%2F10.20.30.40"), format!("%2F{bare}"));
+        let bare6 = e.obfuscate("2001:db8:42::17");
+        assert_eq!(e.obfuscate("x%3D2001:db8:42::17"), format!("x%3D{bare6}"));
     }
 
     #[test]

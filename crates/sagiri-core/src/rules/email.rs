@@ -47,7 +47,23 @@ fn local_start(text: &str, end: usize) -> Option<usize> {
     Some(start)
 }
 
+/// The separator `@` as a percent escape.
+const ENCODED_AT: &str = "%40";
+
+/// Separators in `text`, `@` and `%40`, as (byte offset, separator) in text order.
+fn separators(text: &str) -> impl Iterator<Item = (usize, &'static str)> + '_ {
+    text.bytes().enumerate().filter_map(|(i, b)| match b {
+        b'@' => Some((i, "@")),
+        b'%' if text[i..].starts_with(ENCODED_AT) => Some((i, ENCODED_AT)),
+        _ => None,
+    })
+}
+
 /// Detects and replaces email addresses.
+///
+/// The separator is `@` or its percent escape `%40`. The replacement keeps the separator
+/// as written; the canonical form has `@`, so both spellings of an address get one
+/// replacement.
 pub struct EmailRule;
 
 impl Rule for EmailRule {
@@ -58,18 +74,26 @@ impl Rule for EmailRule {
     fn detect(&self, text: &str) -> Vec<Range<usize>> {
         let mut out = Vec::new();
         let mut last_end = 0;
-        for (at, _) in text.match_indices('@') {
+        for (at, sep) in separators(text) {
             let Some(start) = local_start(text, at) else {
                 continue;
             };
             if start < last_end {
                 continue;
             }
-            let Some(m) = DOMAIN.find(&text[at + 1..]) else {
+            let Some(m) = DOMAIN.find(&text[at + sep.len()..]) else {
                 continue;
             };
             let domain = m.as_str();
-            let end = at + 1 + domain.len();
+            let end = at + sep.len() + domain.len();
+            // `a%40b.com@c.org` is one address whose local part holds an escape.
+            if sep == ENCODED_AT
+                && text[end..]
+                    .trim_start_matches(is_local_char)
+                    .starts_with('@')
+            {
+                continue;
+            }
             let last = domain.rsplit('.').next().unwrap_or(domain);
             if domain.len() > hostname::MAX_NAME_LEN
                 || domain.split('.').any(|l| l.len() > 63)
@@ -92,12 +116,21 @@ impl Rule for EmailRule {
     }
 
     fn replace(&self, original: &str, ctx: &Context<'_>) -> String {
-        let Some((local, domain)) = original.rsplit_once('@') else {
+        let Some((local, sep, domain)) = original
+            .rsplit_once('@')
+            .map(|(l, d)| (l, "@", d))
+            .or_else(|| {
+                original
+                    .rsplit_once(ENCODED_AT)
+                    .map(|(l, d)| (l, ENCODED_AT, d))
+            })
+        else {
             return original.to_string();
         };
-        let seed = original.to_ascii_lowercase();
+        // The canonical form has `@`, so both spellings get one replacement.
+        let seed = format!("{local}@{domain}").to_ascii_lowercase();
         let mut out = ctx.pseudo().mimic("email-local", seed.as_bytes(), local);
-        out.push('@');
+        out.push_str(sep);
         out.push_str(&hostname::pseudonymize(domain, ctx));
         out
     }
@@ -110,15 +143,16 @@ mod tests {
     use crate::key::Key;
     use crate::pseudo::Pseudonymizer;
 
-    fn engine() -> Engine {
+    fn test_pseudo() -> Pseudonymizer {
         let mut b = [0u8; 32];
         for (i, x) in b.iter_mut().enumerate() {
             *x = i as u8;
         }
-        Engine::new(
-            Pseudonymizer::new(&Key::from_bytes(b)),
-            vec![Box::new(EmailRule)],
-        )
+        Pseudonymizer::new(&Key::from_bytes(b))
+    }
+
+    fn engine() -> Engine {
+        Engine::new(test_pseudo(), vec![Box::new(EmailRule)])
     }
 
     fn found(text: &str) -> Vec<&str> {
@@ -228,6 +262,59 @@ mod tests {
         assert_eq!((local.as_bytes()[1], local.as_bytes()[3]), (b'%', b'.'));
         assert_eq!(local.as_bytes()[5], b'%');
         assert_ne!(local, "a%b.c%d");
+    }
+
+    #[test]
+    fn percent_encoded_separator_is_detected() {
+        assert_eq!(
+            found("jane.doe%40acme-corp.com"),
+            ["jane.doe%40acme-corp.com"]
+        );
+        assert_eq!(
+            found("https://a.test/?email=jane.doe%40acme-corp.com"),
+            ["jane.doe%40acme-corp.com"]
+        );
+        assert_eq!(
+            found("to jane.doe%40acme-corp.com, bob@acme.com"),
+            ["jane.doe%40acme-corp.com", "bob@acme.com"]
+        );
+        // An escape inside the local part of an address with `@` stays in the address.
+        assert_eq!(found("a%40acme.com@mail.org"), ["a%40acme.com@mail.org"]);
+        assert_eq!(
+            found("a%40acme.com+x@mail.org"),
+            ["a%40acme.com+x@mail.org"]
+        );
+        for text in [
+            "%40acme.com",
+            "jane%40acme",
+            "jane%40localhost",
+            "jane%4acme.com",
+        ] {
+            assert!(found(text).is_empty(), "{text}: {:?}", found(text));
+        }
+    }
+
+    #[test]
+    fn percent_encoded_address_maps_like_the_plain_one() {
+        let encoded = map("jane.doe%40acme-corp.com");
+        assert!(encoded.contains("%40"));
+        assert_eq!(encoded.replace("%40", "@"), map("jane.doe@acme-corp.com"));
+        assert_eq!(
+            map("Jane.Doe%40Acme-Corp.com").replace("%40", "@"),
+            map("Jane.Doe@Acme-Corp.com")
+        );
+
+        let e = Engine::new(test_pseudo(), crate::rules::default_rules());
+        let out = e.obfuscate("https://a.test/?email=jane.doe%40acme-corp.com");
+        let plain = e.obfuscate("jane.doe@acme-corp.com");
+        assert_eq!(
+            out,
+            format!("https://a.test/?email={}", plain.replace('@', "%40"))
+        );
+        assert_eq!(
+            e.obfuscate("jane.doe%40acme-corp.com").replace("%40", "@"),
+            plain
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 ---
 id: "0045"
 title: Detect email addresses and IP addresses next to percent escapes
-status: todo
+status: done
 depends_on: ["0006", "0007"]
 ---
 
