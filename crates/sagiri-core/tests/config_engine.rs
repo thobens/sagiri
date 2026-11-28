@@ -94,6 +94,27 @@ fn query_value_that_is_not_allowed_is_replaced() {
 }
 
 #[test]
+fn network_and_exact_entries_keep_a_query_value() {
+    let e = engine(&Config {
+        allow: strings(&["10.20.0.0/16", "intranet.acme-corp.com"]),
+        ..Config::default()
+    });
+    for kept in ["10.20.3.4", "intranet.acme-corp.com"] {
+        let out = e.obfuscate(&format!(
+            "https://build.acme-corp.com/?peer={kept}&id=abc123"
+        ));
+        assert!(out.contains(&format!("?peer={kept}&id=")), "{out}");
+        for gone in ["build.acme-corp.com", "abc123"] {
+            assert!(!out.contains(gone), "{gone} in {out}");
+        }
+    }
+    for replaced in ["10.21.3.4", "api.acme-corp.com"] {
+        let out = e.obfuscate(&format!("https://build.acme-corp.com/?peer={replaced}"));
+        assert!(!out.contains(replaced), "{out}");
+    }
+}
+
+#[test]
 fn allowing_a_domain_does_not_allow_its_subdomains() {
     let e = engine(&Config {
         allow: strings(&["github.com"]),

@@ -428,14 +428,18 @@ fn locate(table: &toml::de::DeTable<'_>, offset: usize) -> Option<(String, &'sta
     None
 }
 
-/// True if `s` is labels of letters, digits, `-` and `_` joined by dots, with no empty
-/// label. The caller strips a trailing dot.
+/// True if `s` is labels of ASCII letters, digits, `-` and `_` joined by dots, with no
+/// empty label. The caller strips a trailing dot.
+///
+/// ASCII only, unlike the check of a wildcard entry in [`Allowlist::new`]: the hostname
+/// and email rules detect ASCII names only, and a non-ASCII host of a URL is better
+/// replaced than kept by a wildcard.
 fn is_hostname(s: &str) -> bool {
     s.split('.').all(|label| {
         !label.is_empty()
             && label
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     })
 }
 
@@ -836,6 +840,7 @@ phone = false
             "a.test:api.github.com",
             "a..api.github.com",
             "api.github.com..",
+            "b\u{fc}cher.github.com",
         ] {
             assert!(!wild.matches(not), "{not}");
         }
