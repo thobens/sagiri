@@ -168,9 +168,11 @@ fn separators(text: &str) -> impl Iterator<Item = (usize, &'static str)> + '_ {
 /// Whether `domain`, the domain of an address or a shortened form of it, is reported.
 /// A `shortened` domain needs a public suffix.
 fn is_domain(domain: &str, shortened: bool) -> bool {
+    if domain.len() > hostname::MAX_NAME_LEN {
+        return false;
+    }
     let last = domain.rsplit('.').next().unwrap_or(domain);
-    domain.len() <= hostname::MAX_NAME_LEN
-        && domain.split('.').all(|l| l.len() <= 63)
+    domain.split('.').all(|l| l.len() <= 63)
         && last.len() >= 2
         && last.bytes().all(|b| b.is_ascii_alphabetic())
         && if shortened {
@@ -233,7 +235,7 @@ impl Rule for EmailRule {
                 _ => {}
             }
             // A file-name tail after the domain (`.csv`, `-old`) is not part of it.
-            let Some(len) = hostname::shorten(domain, is_domain) else {
+            let Some(len) = hostname::shorten(domain, true, is_domain) else {
                 continue;
             };
             let end = at + sep.len() + len;
@@ -324,6 +326,7 @@ mod tests {
             "user@localhost",
             "john.@acme.com",
             "john@acme.com_x",
+            "john@acme.com-x",
             "john@acme.comx1",
             "user@[10.0.0.1]",
             "éjohn@acme.com",
@@ -343,12 +346,16 @@ mod tests {
         for text in ["jane.doe@acme-corp.com.csv", "jane.doe@acme-corp.com-old"] {
             assert_eq!(found(text), ["jane.doe@acme-corp.com"], "{text}");
         }
-        assert_eq!(found("john@acme.com-x"), ["john@acme.com"]);
         assert_eq!(
             found("jane%40acme-corp.com.log.1"),
             ["jane%40acme-corp.com"]
         );
-        for text in ["jane@printer.local.csv", "jane@acme-corp.com_old"] {
+        for text in [
+            "jane@printer.local.csv",
+            "jane@acme-corp.com_old",
+            "jane@acme-corp.com.access",
+            "jane@acme.co-located",
+        ] {
             assert!(found(text).is_empty(), "{text}: {:?}", found(text));
         }
     }

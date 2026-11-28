@@ -256,6 +256,20 @@ shortened IPv6 form) is not kept.
   `.top`, `.video`, `.work`, `.works`, `.world`, `.zip`, `.zone`. This keeps `main.rs` and
   `user.name` intact, and also keeps `db01.prod`. The same name is replaced in a URL
   (`https://acme-corp.info/`) and in an email address (`jane@acme-corp.dev`).
+- **A name in a file name with a tail that is not recognised.** A name followed by labels
+  that make it a file name is found when the tail consists of file extensions (`.log`,
+  `.csv`, `.tar.gz`), numbers (`.1`), at most one of the words `access`, `audit`,
+  `backup`, `debug`, `error` and `ssl` before an extension or a number, or a `-` after
+  the top-level domain followed by a number, a date, an extension or one of those words
+  (`build.acme-corp.com-0001`, `build.acme-corp.com-access.log`). Other tails keep the
+  name: `build.acme-corp.com.vhost.conf`, `build.acme-corp.com-staging.conf`,
+  `build.acme-corp.com.access.error.log`. A name under one of the private suffixes
+  `local`, `internal`, `lan`, `corp`, `intranet`, `localdomain` or `home.arpa` is not
+  found with any tail, so that `settings.local.json` stays a file name:
+  `/var/log/db01.corp.internal.log`, `printer.local.csv` and `jane@printer.local.csv`
+  stay.
+- **The local part of an email address followed by `_`.** In `jane@acme-corp.com_old`
+  the domain is replaced as a hostname, and `jane` stays.
 - **The path and the fragment of a URL**, such as the token in
   `https://build.acme-corp.com/reset/abc123def456` or in
   `https://build.acme-corp.com/callback#access_token=abc123def456&token_type=bearer`. Only

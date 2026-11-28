@@ -235,6 +235,7 @@ them in plain words:
 | Session mode is no boundary against other software on the same machine | `README.md` (Session mode) |
 | Session mode: files, images and file names are not changed; text selected but not copied is pasted unchanged by a middle click unless `primary = "watch"` | `README.md` (Session mode) |
 | A bare hostname under a top-level domain that is also a common file extension or identifier is not detected | `README.md` (What is replaced, and what is not), with the complete list |
+| A hostname in a file name is not detected when its tail is not one the hostname rule recognises, or when it has a private suffix; the local part of an email address followed by `_` stays | `README.md` (What is replaced, and what is not), with the recognised tails |
 | The config file holds the sensitive terms in plain text | `README.md` (Configuration) |
 | In the TUI the original is visible on screen | by design: it is the review screen |
 | Pasted text in memory is not zeroized, and may reach swap or a core dump | not documented; hardening only (out-of-scope adversary) |

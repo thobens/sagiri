@@ -48,11 +48,17 @@ const NOT_HOSTNAMES: &[&str] = &[
 
 /// Labels that may trail a hostname inside a file name. Keep sorted.
 const FILE_EXTENSIONS: &[&str] = &[
-    "bak", "bz2", "cer", "cfg", "conf", "crt", "csr", "css", "db", "gz", "htm", "html", "ini",
-    "js", "json", "key", "lock", "log", "old", "orig", "p12", "pem", "pfx", "php", "pid", "pub",
-    "service", "sock", "sql", "tar", "tgz", "tmp", "toml", "txt", "xml", "xz", "yaml", "yml",
-    "zip", "zone",
+    "bak", "bz2", "cer", "cfg", "conf", "crt", "csr", "css", "csv", "db", "gz", "htm", "html",
+    "ini", "js", "json", "key", "lock", "log", "old", "orig", "p12", "pem", "pfx", "php", "pid",
+    "pub", "service", "sock", "sql", "tar", "tgz", "tmp", "toml", "tsv", "txt", "xml", "xz",
+    "yaml", "yml", "zip", "zone",
 ];
+
+/// Words that tools put between a hostname and the extension of a file named after it:
+/// the logs of a web server (`acme.com.access.log`, `acme.com-error.log`), the
+/// configuration of its TLS site (`acme.com.ssl.conf`) and copies (`acme.com-backup`).
+/// None is a top-level domain. Keep sorted.
+const FILE_WORDS: &[&str] = &["access", "audit", "backup", "debug", "error", "ssl"];
 
 /// Suffixes of private networks that are not in the public suffix list (`home.arpa` is
 /// handled separately because it has two labels).
@@ -272,37 +278,56 @@ fn is_file_extension(label: &str) -> bool {
         .any(|e| e.eq_ignore_ascii_case(label))
 }
 
-/// True if `label`, taken as a name of its own, is a suffix of any kind: an entry of the
-/// public suffix list or an internal suffix.
-fn is_suffix_label(label: &str) -> bool {
-    let lower = label.to_ascii_lowercase();
-    INTERNAL_SUFFIXES.contains(&lower.as_str()) || has_public_suffix(&lower)
+/// True if `tail`, what follows the first `-` of a last label, is a file extension
+/// (`old`), a number or a date (`0001`, `2024-01-01`) or one of [`FILE_WORDS`]: what a
+/// `-` cut may remove.
+fn is_tail_word(tail: &str) -> bool {
+    is_file_extension(tail)
+        || is_file_word(tail)
+        || (tail.starts_with(|c: char| c.is_ascii_digit())
+            && tail.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
+}
+
+fn is_file_word(label: &str) -> bool {
+    FILE_WORDS.iter().any(|w| w.eq_ignore_ascii_case(label))
 }
 
 /// Shortens a chain of labels from its end until `accept` takes it, and returns the
 /// length of the accepted prefix of `chain`. `accept` gets the candidate and whether it
-/// is shorter than `chain`; the candidates get shorter with each call.
+/// is shorter than `chain`; the candidates get shorter with each call. A shortened
+/// candidate should need a public suffix.
 ///
 /// Steps, tried on each candidate in turn:
 ///
-/// - A last label with a `-` whose part before the first `-` is a public suffix label
-///   (`com-0001`) is cut there. That cut candidate is the last one tried.
+/// - A last label with a `-` is cut at its first `-` if the part before it is a public
+///   suffix label and the part after it is a number or a date (`com-0001`,
+///   `com-2024-01-01`), a file extension or one of [`FILE_WORDS`] (`com-old`,
+///   `com-access`). That cut candidate is the last one tried.
 /// - A last label that is a file extension (`log`) or a number (`1`) is dropped.
-/// - Once per chain, a last label that is no suffix of any kind (`access`, `csv`) is
-///   dropped.
+/// - Once per chain, and only after an extension or a number was dropped, a last label
+///   that is one of [`FILE_WORDS`] is dropped (`access` in `acme.com.access.log`).
+///
+/// `words`: whether the `-` cut and the word drop are tried at all.
 ///
 /// A label is dropped only while at least two labels stay.
-pub(crate) fn shorten(chain: &str, mut accept: impl FnMut(&str, bool) -> bool) -> Option<usize> {
+pub(crate) fn shorten(
+    chain: &str,
+    words: bool,
+    mut accept: impl FnMut(&str, bool) -> bool,
+) -> Option<usize> {
     let mut cand = chain;
     let mut shortened = false;
+    let mut extension_dropped = false;
     let mut word_dropped = false;
     loop {
         if accept(cand, shortened) {
             return Some(cand.len());
         }
         let (head, last) = cand.rsplit_once('.')?;
-        if let Some((left, _)) = last.split_once('-')
+        if words
+            && let Some((left, tail)) = last.split_once('-')
             && !left.is_empty()
+            && is_tail_word(tail)
             && has_public_suffix(&left.to_ascii_lowercase())
         {
             let cut = &cand[..head.len() + 1 + left.len()];
@@ -312,8 +337,8 @@ pub(crate) fn shorten(chain: &str, mut accept: impl FnMut(&str, bool) -> bool) -
             return None;
         }
         if is_file_extension(last) || last.bytes().all(|b| b.is_ascii_digit()) {
-            // Always droppable.
-        } else if !word_dropped && !is_suffix_label(last) {
+            extension_dropped = true;
+        } else if words && extension_dropped && !word_dropped && is_file_word(last) {
             word_dropped = true;
         } else {
             return None;
@@ -350,7 +375,8 @@ impl Rule for HostnameRule {
             let paren = after == Some('(');
             // Lower-cased once, when the candidate is first short enough to be a name.
             let mut lower: Option<String> = None;
-            let len = shorten(chain, |cand, shortened| {
+            // A word is not dropped before `(`: `self.data.error(x)` is code.
+            let len = shorten(chain, !paren, |cand, shortened| {
                 if cand.len() > MAX_NAME_LEN {
                     return false;
                 }
@@ -406,6 +432,7 @@ mod tests {
             AMBIGUOUS_TLDS,
             NOT_HOSTNAMES,
             FILE_EXTENSIONS,
+            FILE_WORDS,
             INTERNAL_SUFFIXES,
         ] {
             assert!(list.windows(2).all(|w| w[0] < w[1]));
@@ -593,6 +620,87 @@ mod tests {
             "notes.txt.1",
         ] {
             assert!(found(text).is_empty(), "{text}: {:?}", found(text));
+        }
+    }
+
+    #[test]
+    fn code_after_a_name_stays_untouched() {
+        for text in [
+            "x = self.data.items()",
+            "self.request.data.items()",
+            "self.shop.items",
+            "this.news.length",
+            "obj.bank.account",
+            "self.photo.url",
+            "self.chat.send(msg)",
+            "config.security.enabled",
+            "self.blog.posts",
+            "user.design.width",
+            "com.google.gson",
+            "defaults read com.apple.finder",
+            "com.microsoft.VSCode",
+            "self.data.error(x)",
+            "self.data.error",
+        ] {
+            assert!(found(text).is_empty(), "{text}: {:?}", found(text));
+        }
+    }
+
+    #[test]
+    fn hyphenated_words_are_not_cut() {
+        for text in [
+            "provider = aws.us-east-1",
+            "aws.eu-west-1",
+            "google.ca-central-1",
+            "foo.co-located",
+            "acme.de-facto",
+            "req.us-ascii",
+            "iso.de-ch",
+        ] {
+            assert!(found(text).is_empty(), "{text}: {:?}", found(text));
+        }
+        for (text, want) in [
+            ("acme-corp.com-2024-01-01.tar.gz", "acme-corp.com"),
+            ("acme-corp.com-1", "acme-corp.com"),
+            ("acme-corp.com-old", "acme-corp.com"),
+            ("acme-corp.com-backup", "acme-corp.com"),
+            ("acme-corp.com-error.log", "acme-corp.com"),
+        ] {
+            assert_eq!(found(text), vec![want], "{text}");
+        }
+    }
+
+    #[test]
+    fn shortening_limits() {
+        // One file word per chain: with two, the name is not found.
+        for text in [
+            "/var/log/nginx/build.acme-corp.com.access.error.log",
+            // A file word is dropped only before an extension or a number.
+            "build.acme-corp.com.access",
+            // A shortened name needs a public suffix.
+            "printer.local.csv",
+            "/var/log/db01.corp.internal.log",
+            // A `-` cut needs a public suffix label before the `-`.
+            "printer.local-old",
+            "build.acme-corp.access-log",
+            // No cut and no word drop before `(`.
+            "acme-corp.com-1(x)",
+            "acme-corp.com.access.log(x)",
+        ] {
+            assert!(found(text).is_empty(), "{text}: {:?}", found(text));
+        }
+        assert_eq!(found("acme-corp.com.log(x)"), vec!["acme-corp.com"]);
+        assert_eq!(
+            found("build.acme-corp.com.ssl.conf"),
+            vec!["build.acme-corp.com"]
+        );
+    }
+
+    #[test]
+    fn file_words_are_no_suffixes() {
+        for w in FILE_WORDS {
+            assert!(!has_known_suffix(&format!("a.{w}")), "{w}");
+            assert!(!in_list(FILE_EXTENSIONS, w), "{w}");
         }
     }
 
