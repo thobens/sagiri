@@ -2,8 +2,8 @@
 
 Sagiri obfuscates pasted text. It finds sensitive values such as IP addresses, URLs,
 hostnames, email addresses, card numbers, IBANs and phone numbers in international format,
-and replaces each with a realistic-looking fake value. The same original always gets the same replacement, across
-pastes and across sessions.
+and replaces each with a realistic-looking fake value. The same original always gets the
+same replacement, across pastes and across sessions.
 
 Status: pre-MVP.
 
@@ -212,13 +212,13 @@ parts that stay visible are the same.
 | Kind | Stays visible | Example |
 |---|---|---|
 | IPv4 address | The block: `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `100.64/10`, or public. `0/8`, `127/8` and `224.0.0.0` and above are not replaced. About one address per block maps to itself | `192.168.17.23` → `192.168.65.187` |
-| IPv6 address | Link-local: the first 64 bits. Unique-local: the first byte. Global (`2000::/3`): the first 3 bits. Others: the first 16 bits. `::`, `::1` and `ff00::/8` are not replaced | `fe80::1` → `fe80::77d9:3af1:b27b:92c4` |
+| IPv6 address | Link-local: the first 64 bits. Unique-local: the first byte. Global (`2000::/3`): the first 3 bits. Others: the first 16 bits. `::`, `::1` and `ff00::/8` are not replaced. An IPv4-mapped address (`::ffff:192.0.2.10`) keeps what IPv4 keeps | `fe80::1` → `fe80::77d9:3af1:b27b:92c4` |
 | Hostname | The suffix (`com`, `co.uk`, `internal`, ...), the number of labels, and the shape of each label: its length, which characters are letters or digits, the case, and every `-`. Names with a common parent share the replacement of the parent. `example.com`, `example.net`, `example.org` and names under `example`, `invalid`, `localhost` and `test` are not replaced | `db01.acme-corp.com` → `ob94.fase-efup.com` |
-| URL | Scheme, port, path, query keys and fragment. The host is replaced as a hostname or an IP address, the userinfo and the query values are replaced | `https://jane:s3cret@build.acme-corp.com:8443/reset/abc?token=abc123&lang=en#top` → `https://dedo:d6ramu@ovone.fase-efup.com:8443/reset/abc?token=elu432&lang=fa#top` |
-| Email address | The shape of the local part; the domain keeps what a hostname keeps | `jane@acme-corp.com` → `ekom@fase-efup.com` |
+| URL | Scheme, port, path, query keys and fragment. The host is replaced as a hostname or an IP address, the userinfo and the query values are replaced (see below for a query value that holds another value) | `https://jane:s3cret@build.acme-corp.com:8443/reset/abc?token=abc123&lang=en#top` → `https://dedo:d6ramu@ovone.fase-efup.com:8443/reset/abc?token=elu432&lang=fa#top` |
+| Email address | The shape of the local part; the domain keeps what a hostname keeps; `@` or its escape `%40` as written | `jane@acme-corp.com` → `ekom@fase-efup.com` |
 | Card number | The brand prefix (1 to 4 digits), the number of digits and the grouping. The check digit is valid | `4111 1111 1111 1111` → `4304 2320 3316 5444` |
 | IBAN | The country code, the length, the grouping, which positions hold letters or digits, and the case. The check digits are valid | `CH93 0076 2011 6238 5295 7` → `CH48 4928 7579 3361 5768 6` |
-| Phone number | `+`, the country code, the number of digits and the grouping | `+41 79 123 45 67` → `+41 75 695 56 08` |
+| Phone number | `+`, the country code, the number of digits, the grouping and a trunk group `(0)` | `+41 79 123 45 67` → `+41 75 695 56 08` |
 | Term | The shape: length, case, spaces and punctuation inside the term | `Project Falcon` → `Olipumi Mesura` |
 
 IP addresses are written in canonical form, so their original spelling (leading zeros, a
@@ -259,10 +259,32 @@ shortened IPv6 form) is not kept.
 - **The path and the fragment of a URL**, such as the token in
   `https://build.acme-corp.com/reset/abc123def456` or in
   `https://build.acme-corp.com/callback#access_token=abc123def456&token_type=bearer`. Only
-  the values that another rule finds in them are replaced (an address, a term). A query
-  part without `=` is kept as well: `https://build.acme-corp.com/x?abc123def456`.
+  the values that another rule finds inside them are replaced (an address, a term). A
+  query part without `=` is kept as well: `https://build.acme-corp.com/x?abc123def456`.
+- **The rest of a query value that holds another value.** Where another rule finds a value
+  inside a query value, only that value is replaced. In
+  `https://build.acme-corp.com/?dsn=admin:hunter2@10.20.30.40:5432` the address changes,
+  and `admin:hunter2` stays.
+- **A value that starts inside a URL and goes on after a space.** A URL ends at the next
+  space. A value that begins inside it, after a `,` for example, and continues after that
+  space is not found: in `https://www.acme-corp.com/x,4111 1111 1111 1111` the card number
+  stays, and so does the phone number in `https://www.acme-corp.com/,+44 20 7946 0958`.
+- **The field after a URL cut at `,`, `;` or `|`.** A URL's host ends at these characters,
+  and what follows is treated as if it stood alone. A query value in it is replaced only
+  if that field is itself a URL with `scheme://`: in
+  `https://www.acme-corp.com;git.acme-corp.com/reset?token=s3cretvalue` and in
+  `https://www.acme-corp.com,reset?token=s3cretvalue` the token stays.
+- **A URL host followed by a field with an `@`.** Everything before the last `@` of a
+  URL's authority counts as its userinfo. In `https://www.acme-corp.com,info@acme-corp.com`
+  nothing stays in the clear, but `www.acme-corp.com,info` is replaced as userinfo: the
+  name and the local part get other replacements than they get on their own. Only the
+  domain gets its usual replacement.
 - **The query of a name without `scheme://`.** In `www.acme-corp.com/x?token=abc123` the
   hostname is replaced and `abc123` stays.
+- **An email address whose domain is not replaced**, local part included: a domain
+  without a dot or with a last label that is not a known suffix, such as `jane.doe@db01`
+  or `jane@payments.default.svc`. With `db01` in `terms` the first becomes
+  `jane.doe@ug85`; `jane.doe` still stays.
 - **Phone numbers without `+` and a country code**, such as `0049 30 23125 123` or
   `(415) 555-0132`.
 - **Card numbers of other brands** than Visa, Mastercard, American Express, Discover,
@@ -277,7 +299,9 @@ shortened IPv6 form) is not kept.
   spaces) stay. A term in a query key or in a query part without `=` stays too:
   `https://build.acme-corp.com/?Falcon=1`. Add every form that matters to `terms`.
 - **An address directly after `_` or a letter**, such as `HOST_192.0.2.10` or
-  `ip192.0.2.10`. A single-letter option such as `-s192.0.2.10` is replaced.
+  `ip192.0.2.10`. A single-letter option such as `-s192.0.2.10` is replaced. An IPv6
+  address after a label that ends in three or more digits, such as `ens192:2001:db8::17`
+  or `vlan123:2001:db8::17`, stays as well.
 - **Text in a script that is written without spaces**, where a value follows a letter
   directly, such as `服务器192.0.2.10上`, and **internationalised names**, such as
   `jane@münchen.de` and `münchen.acme-corp.com`, of which no part is replaced. The

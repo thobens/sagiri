@@ -292,9 +292,9 @@ project decides: it becomes a row of the budget, an accepted limit, or a ticket.
   `https://www.acme-corp.com,info@acme-corp.com` the URL therefore takes in the next field:
   `www.acme-corp.com,info` is replaced as userinfo and `acme-corp.com` as the host. Nothing
   stays in the clear, but `www.acme-corp.com` and the address `info@acme-corp.com` do not
-  get the replacements they get on their own (the domain does). Whether this becomes an
-  accepted limit that the README states (ticket 0048 states the limits of a URL field) is
-  not decided.
+  get the replacements they get on their own (the domain does). `README.md` states it as
+  a current miss ("What is replaced, and what is not"); whether it stays an accepted limit
+  is not decided.
 - **The field after a cut URL is on its own.** Since ticket 0044 a URL ends at a `,`, `;`
   or `|` in its host, and the next field is detected as if it stood alone. Before, the URL
   took it in and replaced its query values. Now a query value in the next field is
@@ -310,13 +310,14 @@ project decides: it becomes a row of the budget, an accepted limit, or a ticket.
     `https://www.acme-corp.com;1https://git.acme-corp.com/?token=s3cretvalue`
 
   `tests/url_field_separator.rs` pins this. Ticket 0073 replaces the query values of the
-  field after a cut URL.
+  field after a cut URL. Until then `README.md` states it as a current miss.
 - **An IPv6 address after a label that ends in digits.** Since ticket 0046 a `label:` in
   front of an IPv6 address is a boundary, but a label may end in at most two digits, so
   that `x2001:db8::1` stays rejected. `vlan123:2001:db8::17`, `ens192:2001:db8::17` and
   `web101:2001:db8::17` keep the address in the clear. A label that ends in `-` and hex
   digits (`node-1:2001:db8::17`) has the digits read as part of the address: nothing
-  survives, but the label changes. Whether to detect these is not decided.
+  survives, but the label changes. Whether to detect these is not decided; `README.md`
+  states the miss.
 - **A6 and core dumps.** The adversary table lists a core dump among the diagnostics; the
   accepted limits call a core dump of pasted text hardening for an out-of-scope
   adversary. Ticket 0062 (`LimitCORE=0` in the unit) covers session mode either way.
