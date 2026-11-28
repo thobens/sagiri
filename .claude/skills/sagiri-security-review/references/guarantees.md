@@ -266,12 +266,19 @@ project decides: it becomes a row of the budget, an accepted limit, or a ticket.
 - **A program that keeps taking the selection back.** Session mode writes again whenever
   another owner holds a selection, even with the text of Sagiri's last write (G6). A
   clipboard manager or selection synchroniser that re-owns the selection after each change
-  therefore gets one write per round. A text with a finding becomes a new text each round
-  (the replacement of the replacement), so the cycle need not end. There is no guard
-  against it, and no test beyond `x11_does_not_loop`, which covers Sagiri's own write
-  only. Whether to add a limit (for example, per selection, a bound on rewrites of
-  Sagiri's own output by other owners), and what to do when it is reached without
-  breaking G6, is not decided.
+  therefore gets one write per round, and the cycle need not end: with any text if the
+  program reacts to each change of owner; with a text that has a finding also if it reacts
+  only to new text, since each round makes a new text (the replacement of the
+  replacement). There is no guard against it, and no test beyond `x11_does_not_loop`,
+  which covers Sagiri's own write only. Whether to add a limit (for example, per
+  selection, a bound on rewrites of Sagiri's own output by other owners), and what to do
+  when it is reached without breaking G6, is not decided.
+- **A write whose owner reads unchanged.** The owner after a write is read on a connection
+  of its own, which the X server need not order after the write; if it still shows the
+  owner from before the write, no owner is recorded and that write is matched by text
+  only, as where the owner is unknown. Until Sagiri's next write, another program's copy
+  of the same text then counts as Sagiri's own, and its rich formats such as `text/html`
+  survive (an exception to G6).
 - **A config file that group or others can read** is used without a message, although it
   holds the terms. Refusing it like the key file would break dotfiles set-ups; a warning
   is the proposal of ticket 0056.
