@@ -133,6 +133,27 @@ The secret key is stored in `$XDG_DATA_HOME/sagiri/key` (default
 or the `SAGIRI_KEY_FILE` environment variable selects another file; the flag wins.
 Deleting the key file changes all replacements. Keep it private.
 
+The key file also records the scheme of the key: the version of the derivation that turns
+the key into replacements. Under one scheme the same key gives the same replacements in
+every version of Sagiri; under two schemes it gives unrelated ones. A key created by this
+version uses `sagiri/v2`, which the file records in a second line `scheme sagiri/v2`. A key
+file without that line was created by Sagiri 0.1 and uses `sagiri/v1`: it keeps all its
+replacements, and Sagiri never moves it on its own. Fixes of the rules that change
+replacements apply under `sagiri/v2` only.
+
+To move an existing key to the newest scheme, run once:
+
+```
+sagiri --upgrade-scheme
+```
+
+It keeps the key bytes, rewrites the scheme line and says in one line that every
+replacement changes from now on. A key that already uses the newest scheme is left alone.
+`sagiri-cli --upgrade-scheme` and `sagiri-session upgrade-scheme` do the same; `--key-file`
+selects the file as usual. A running `sagiri-session run` keeps the old scheme until it is
+restarted. Sagiri 0.1 refuses a key file with a scheme line as malformed, and this version
+refuses a scheme it does not know, so no version reads a key under the wrong scheme.
+
 Exit codes: 0 success, 1 runtime error (for example input that is not valid UTF-8), 2 usage
 error.
 
@@ -149,6 +170,7 @@ writes it to the selected output, with the same replacements as `sagiri`.
 ```
 sagiri-cli [-i, --in <stdin|clipboard|primary>] [-o, --out <stdout|clipboard|primary>]
            [-n, --trim-newline] [--key-file <PATH>] [--config <PATH>]
+sagiri-cli --upgrade-scheme [--key-file <PATH>]
 ```
 
 ```
@@ -167,6 +189,9 @@ The last example obfuscates the clipboard in place.
   the selection instead; nothing is written to stdout then.
 - `-n` removes one trailing line break (`\n` or `\r\n`) from the output, for every output.
 - `--key-file` and `--config` work as for `sagiri`.
+- `--upgrade-scheme` moves the key file to the newest scheme and exits, as
+  `sagiri --upgrade-scheme` does (see [Usage](#usage)). It cannot be combined with `--in`,
+  `--out` or `-n`.
 
 On Linux a selection is served by the process that set it. With `--out clipboard` or
 `--out primary`, `sagiri-cli` therefore leaves a small background process (`sagiri-cli
@@ -206,6 +231,10 @@ other commands talk to the running process and print its state afterwards, `acti
 
 Without a running process these commands exit with status 1. `--socket <PATH>` selects
 another control socket than `$XDG_RUNTIME_DIR/sagiri/session.sock`.
+
+`sagiri-session upgrade-scheme [--key-file <PATH>]` needs no running process: it moves the
+key file to the newest scheme like `sagiri --upgrade-scheme` (see [Usage](#usage)). Restart
+`sagiri-session run` afterwards to use it.
 
 With `hotkey` set in the `[session]` table of the config file, `sagiri-session run` grabs
 that key combination and the combination switches the session on and off:

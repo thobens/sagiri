@@ -1,7 +1,8 @@
 //! Deterministic, keyed building blocks for replacements.
 //!
-//! Every derivation is HMAC-SHA256 under the scheme label `sagiri/v1`. No `rand` crate.
-//! The output is a compatibility contract locked by golden vectors.
+//! Every derivation is HMAC-SHA256 under the label of the key's [`Scheme`], `sagiri/v1` or
+//! `sagiri/v2`. No `rand` crate. The output is a compatibility contract per scheme, locked
+//! by golden vectors.
 //!
 //! Every function takes a `domain` label that separates the uses of the key: the same input
 //! under two domains gives unrelated outputs. For a fixed key, domain and input the output
@@ -11,11 +12,10 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-use crate::key::Key;
+use crate::key::{Key, Scheme};
 
 type HmacSha256 = Hmac<Sha256>;
 
-const SCHEME: &[u8] = b"sagiri/v1";
 const ROUNDS: u8 = 10;
 const CONSONANTS: &[u8] = b"bdfgklmnprstvz";
 const VOWELS: &[u8] = b"aeiou";
@@ -26,10 +26,11 @@ const VOWELS: &[u8] = b"aeiou";
 /// [`Context::pseudo`](crate::rule::Context::pseudo).
 pub struct Pseudonymizer {
     key: Zeroizing<[u8; 32]>,
+    scheme: Scheme,
 }
 
 impl Pseudonymizer {
-    /// Copies the key; the copy is zeroized on drop.
+    /// Copies the key and takes its scheme; the copy is zeroized on drop.
     ///
     /// ```
     /// use sagiri_core::key::Key;
@@ -43,14 +44,29 @@ impl Pseudonymizer {
     pub fn new(key: &Key) -> Self {
         Pseudonymizer {
             key: Zeroizing::new(*key.as_bytes()),
+            scheme: key.scheme(),
         }
     }
 
-    /// `HMAC(key, "sagiri/v1" 0 domain 0)`, ready for more input.
+    /// The scheme of the key, whose label begins every HMAC input.
+    ///
+    /// ```
+    /// use sagiri_core::key::{Key, Scheme};
+    /// use sagiri_core::pseudo::Pseudonymizer;
+    ///
+    /// let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);
+    /// assert_eq!(Pseudonymizer::new(&key).scheme(), Scheme::V2);
+    /// ```
+    pub fn scheme(&self) -> Scheme {
+        self.scheme
+    }
+
+    /// `HMAC(key, label 0 domain 0)`, ready for more input. The label is the one of the
+    /// key's scheme, `sagiri/v1` for example.
     fn domain_mac(&self, domain: &str) -> HmacSha256 {
         assert!(!domain.as_bytes().contains(&0), "domain contains NUL");
         let mut m = HmacSha256::new_from_slice(&self.key[..]).expect("HMAC accepts any key length");
-        m.update(SCHEME);
+        m.update(self.scheme.label().as_bytes());
         m.update(&[0]);
         m.update(domain.as_bytes());
         m.update(&[0]);
@@ -405,6 +421,13 @@ mod tests {
         m.update(&0u32.to_be_bytes());
         let expect: [u8; 32] = m.finalize().into_bytes().into();
         assert_eq!(bytes(&mut p.stream("dom", b"inp"), 32), expect);
+
+        let p2 = Pseudonymizer::new(&test_key().with_scheme(Scheme::V2));
+        let mut m = HmacSha256::new_from_slice(test_key().as_bytes()).unwrap();
+        m.update(b"sagiri/v2\0dom\0inp");
+        m.update(&0u32.to_be_bytes());
+        let expect: [u8; 32] = m.finalize().into_bytes().into();
+        assert_eq!(bytes(&mut p2.stream("dom", b"inp"), 32), expect);
     }
 
     #[test]

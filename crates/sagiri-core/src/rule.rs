@@ -6,6 +6,7 @@
 use std::ops::Range;
 
 use crate::engine::Engine;
+use crate::key::Scheme;
 use crate::pseudo::Pseudonymizer;
 
 /// Maximum nesting depth of `Context::nested`.
@@ -214,6 +215,47 @@ impl Context<'_> {
     /// The pseudonymizer of the engine, the only source of derived values for a rule.
     pub fn pseudo(&self) -> &Pseudonymizer {
         self.engine.pseudo()
+    }
+
+    /// The scheme of the key in use.
+    ///
+    /// A rule whose behaviour changed under a newer scheme asks for it, so that a key of
+    /// an older scheme keeps its replacements. The label of the scheme is already part of
+    /// every derivation of [`pseudo`](Self::pseudo); a rule needs this only to choose
+    /// between behaviours.
+    ///
+    /// ```
+    /// use std::ops::Range;
+    /// use sagiri_core::engine::Engine;
+    /// use sagiri_core::key::{Key, Scheme};
+    /// use sagiri_core::pseudo::Pseudonymizer;
+    /// use sagiri_core::rule::{Context, Kind, Rule};
+    ///
+    /// /// Replaces "secret": in upper case since `sagiri/v2`.
+    /// struct Secret;
+    ///
+    /// impl Rule for Secret {
+    ///     fn kind(&self) -> Kind {
+    ///         Kind::Term
+    ///     }
+    ///     fn detect(&self, text: &str) -> Vec<Range<usize>> {
+    ///         text.match_indices("secret").map(|(i, m)| i..i + m.len()).collect()
+    ///     }
+    ///     fn replace(&self, original: &str, ctx: &Context<'_>) -> String {
+    ///         let out = ctx.pseudo().mimic("secret", original.as_bytes(), original);
+    ///         if ctx.scheme() >= Scheme::V2 { out.to_uppercase() } else { out }
+    ///     }
+    /// }
+    ///
+    /// let bytes: [u8; 32] = std::array::from_fn(|i| i as u8);
+    /// let v1 = Engine::new(Pseudonymizer::new(&Key::from_bytes(bytes)), vec![Box::new(Secret)]);
+    /// let key = Key::from_bytes(bytes).with_scheme(Scheme::V2);
+    /// let v2 = Engine::new(Pseudonymizer::new(&key), vec![Box::new(Secret)]);
+    /// assert_eq!(v1.obfuscate("secret"), v1.obfuscate("secret").to_lowercase());
+    /// assert_eq!(v2.obfuscate("secret"), v2.obfuscate("secret").to_uppercase());
+    /// ```
+    pub fn scheme(&self) -> Scheme {
+        self.engine.pseudo().scheme()
     }
 
     /// Runs the whole engine over a fragment of the matched string. At depth 8 the

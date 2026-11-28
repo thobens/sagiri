@@ -1,11 +1,11 @@
 //! Turns options into an `Engine`. The single place that does so.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use sagiri_core::config::{self, Allowlist, Config};
 use sagiri_core::engine::Engine;
-use sagiri_core::key::{Key, resolve_path};
+use sagiri_core::key::{Key, Scheme, Upgrade, resolve_path};
 use sagiri_core::pseudo::Pseudonymizer;
 use sagiri_core::rule::Rule;
 use sagiri_core::rules::default_rules;
@@ -52,6 +52,26 @@ pub fn load(opts: &Options) -> anyhow::Result<Loaded> {
     Ok(Loaded { engine, config })
 }
 
+/// Moves the key file to the newest scheme, on the explicit request of the user.
+///
+/// Returns the one line to show: the key file and that every replacement changes, or that
+/// nothing changed. A missing key file is an error; nothing is created.
+pub fn upgrade_scheme(key_file: Option<&Path>) -> anyhow::Result<String> {
+    let path =
+        resolve_path(key_file, &|k| std::env::var_os(k)).context("cannot locate the key file")?;
+    let newest = Scheme::NEWEST;
+    Ok(match Key::upgrade_scheme(&path)? {
+        Upgrade::Moved { .. } => format!(
+            "key file {} now uses {newest}: every replacement changes from now on",
+            path.display()
+        ),
+        Upgrade::AlreadyNewest => format!(
+            "key file {} already uses {newest}; nothing changed",
+            path.display()
+        ),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,6 +100,7 @@ mod tests {
             config: Some(config),
         };
         let loaded = load(&opts).unwrap();
+        // The key file has no scheme line, so this is `sagiri/v1`.
         assert!(!loaded.config.session.notify);
         // Golden vector from `golden_ip.rs`.
         assert_eq!(loaded.engine.obfuscate("10.1.2.3"), "10.154.112.225");
@@ -87,5 +108,41 @@ mod tests {
             build_engine(&opts).unwrap().obfuscate("10.1.2.3"),
             "10.154.112.225"
         );
+    }
+
+    #[test]
+    fn upgrade_scheme_reports_in_one_line() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let key_file = dir.path().join("key");
+        let hex: String = (0u8..32).map(|b| format!("{b:02x}")).collect();
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&key_file)
+            .unwrap()
+            .write_all(format!("{hex}\n").as_bytes())
+            .unwrap();
+        let moved = upgrade_scheme(Some(&key_file)).unwrap();
+        assert!(!moved.contains('\n'));
+        assert!(moved.contains(key_file.to_str().unwrap()));
+        assert!(moved.contains("every replacement changes"));
+        let again = upgrade_scheme(Some(&key_file)).unwrap();
+        assert!(again.contains("nothing changed"));
+        let config = dir.path().join("config.toml");
+        fs::write(&config, "").unwrap();
+        let opts = Options {
+            key_file: Some(key_file),
+            config: Some(config),
+        };
+        // Golden vector from `golden_v2.rs`.
+        assert_eq!(
+            build_engine(&opts).unwrap().obfuscate("10.1.2.3"),
+            "10.158.50.105"
+        );
+
+        let missing = dir.path().join("missing");
+        assert!(upgrade_scheme(Some(&missing)).is_err());
+        assert!(!missing.exists());
     }
 }

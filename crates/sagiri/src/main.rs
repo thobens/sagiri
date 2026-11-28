@@ -16,6 +16,10 @@ struct Cli {
     /// Config file to use instead of `SAGIRI_CONFIG` or the default location.
     #[arg(long, global = true, value_name = "PATH")]
     config: Option<PathBuf>,
+
+    /// Move the key file to the newest scheme and exit. Every replacement changes.
+    #[arg(long)]
+    upgrade_scheme: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -35,6 +39,18 @@ fn mode(stdin_is_terminal: bool) -> Mode {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if cli.upgrade_scheme {
+        return match setup::upgrade_scheme(cli.key_file.as_deref()) {
+            Ok(line) => {
+                println!("{line}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("sagiri: {e:#}");
+                ExitCode::from(1)
+            }
+        };
+    }
     match mode(std::io::stdin().is_terminal()) {
         Mode::Terminal => {
             if !std::io::stdout().is_terminal() {

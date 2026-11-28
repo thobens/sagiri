@@ -459,13 +459,22 @@ Control protocol on the socket (ticket 0020): the client sends one line, `start`
 - **Composite values delegate.** A URL's host goes through the hostname or IP mapping, an
   email's domain through the hostname mapping. That is what keeps `git.acme.com` identical
   whether it appears bare, in a URL or in an email address.
-- **Stability contract.** The same key must give the same replacements in every future
-  version. Therefore:
+- **Stability contract.** The contract holds per scheme label: the same key under the
+  same scheme must give the same replacements in every future version. Therefore:
   - no `rand` crate anywhere in the derivation path (its algorithms may change between
     versions); all randomness comes from `Pseudonymizer`;
-  - every derivation is domain-separated under the scheme label `sagiri/v1`;
-  - every rule has a golden-vector test: fixed test key, literal inputs, literal expected
-    outputs. Changing an existing vector is a breaking change and needs its own ticket.
+  - every derivation is domain-separated under the scheme label of the key, `sagiri/v1` or
+    `sagiri/v2`;
+  - every rule has a golden-vector test per scheme: fixed test key, literal inputs, literal
+    expected outputs. The `sagiri/v1` vectors live in `golden_*.rs`, the `sagiri/v2`
+    vectors in `golden_v2.rs`. Changing an existing vector is a breaking change and needs
+    its own ticket.
+- **Schemes.** The key file records the scheme of its key in a second line
+  `scheme sagiri/v2`; a file without it is `sagiri/v1`. A new key gets the newest scheme,
+  and an existing key moves only on the user's explicit request. A fix that changes a
+  replacement for an existing key goes in under a scheme label that no released version
+  has used yet, and a rule asks `Context::scheme` to keep its old behaviour under the old
+  label.
 - **Test key.** Golden vectors use the key whose bytes are `0x00, 0x01, … 0x1f`.
 
 ### Rules for writing rules

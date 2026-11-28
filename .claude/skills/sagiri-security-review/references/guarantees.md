@@ -93,12 +93,16 @@ Adversaries: A5, A6, A8 (stealing the key must not be easier than reading a 0600
 ### G3. No replacement can be inverted without the key
 
 Every part of a replacement that is not kept on purpose (see the leakage budget) is a
-function of `HMAC-SHA256(key, "sagiri/v1" 0 domain 0 input)` and of nothing else. Without
-the key, a replacement is as good as random within its shape.
+function of `HMAC-SHA256(key, label 0 domain 0 input)` and of nothing else, where `label`
+is the scheme label of the key, `sagiri/v1` or `sagiri/v2`. Without the key, a replacement
+is as good as random within its shape.
 
-The scheme label (`sagiri/v1`) belongs to the key: the key file records it, and a file
-without a mark is `sagiri/v1`. A key never changes its label unless the user asks for it,
-and two labels give unlinkable replacements for the same key and input.
+The scheme label belongs to the key: the key file records it in a second line
+`scheme sagiri/v2`, and a file without that line is `sagiri/v1`. A new key gets the newest
+label. A key never changes its label unless the user asks for it (`--upgrade-scheme`,
+`sagiri-session upgrade-scheme`), and two labels give unlinkable replacements for the same
+key and input. A file with a label this version does not know is refused, and so is a
+marked file by Sagiri 0.1, so that no binary reads a key under the wrong label.
 
 - Each use of the key has its own domain label, and one label is used with one primitive
   (`stream`, `permute`, `mimic`) and one encoding of its input.
@@ -252,7 +256,6 @@ list when its ticket is merged.
 | An IP address inside a hostname (`192.0.2.10.nip.io`, `ip-192-0-2-10.eu.compute.internal`, `10.2.0.192.in-addr.arpa`) gets the replacement of the bare address. Today it is replaced as hostname labels: the number of digits of each part survives, and the result is not linked to the bare address | Leakage budget, row Hostname | 0070 (changes replacements: needs the scheme label of 0071) |
 | The user-facing `README.md` states the leakage budget: what each kind keeps, what is not replaced, and that a consistent mapping can be tested with chosen text. Today it names one limit for hostnames | Accepted limits | 0048 |
 | Sagiri follows the public suffix list; a person merges its updates. Today Renovate merges them automatically | G8 | 0051 |
-| A second scheme label lives next to `sagiri/v1`, and the key file records which one a key uses. A file without a mark is `sagiri/v1`; a new key gets the newest label; an existing key moves only when the user asks for it. Three fixes that change replacements wait for it: the address inside a hostname (0070), the unknown last label of a URL host (0052), and the rest of a query value that another rule replaced in part (out of scope of 0045, no ticket yet). Today `SCHEME` is a constant and the key file holds the key only | G3 | 0071 |
 | The reference example of the tests and documents is an address of a documentation range. Today it is `172.55.0.1`, a public address | "Tests, examples and the repository" in `channels.md` | 0066 |
 
 ## Open points

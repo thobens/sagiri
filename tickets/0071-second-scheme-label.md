@@ -1,7 +1,7 @@
 ---
 id: "0071"
 title: A second scheme label next to sagiri/v1
-status: todo
+status: done
 depends_on: []
 ---
 

@@ -40,6 +40,10 @@ struct Cli {
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 
+    /// Move the key file to the newest scheme and exit. Every replacement changes.
+    #[arg(long, conflicts_with_all = ["input", "output", "trim_newline", "hold"])]
+    upgrade_scheme: bool,
+
     /// Internal: hold the selection with the text from stdin until it is replaced.
     #[arg(long, value_enum, value_name = "SELECTION", hide = true)]
     hold: Option<Selection>,
@@ -49,6 +53,18 @@ fn main() -> ExitCode {
     let args = Cli::parse();
     if let Some(selection) = args.hold {
         return hold(selection);
+    }
+    if args.upgrade_scheme {
+        return match setup::upgrade_scheme(args.key_file.as_deref()) {
+            Ok(line) => {
+                println!("{line}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("sagiri-cli: {e:#}");
+                ExitCode::from(1)
+            }
+        };
     }
     let source = match cli::resolve_input(args.input, std::io::stdin().is_terminal()) {
         Ok(source) => source,

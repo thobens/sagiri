@@ -3,8 +3,15 @@
 //! A [`Key`] is the only secret of Sagiri: every replacement is derived from it. Keep it,
 //! and replacements stay the same across runs and versions; lose it, and they change.
 //!
-//! The key file holds the 32 key bytes as 64 lowercase hex characters and a newline. It
-//! must not be readable or writable by group or others.
+//! Every key has a [`Scheme`]: the version of the derivation that turns it into
+//! replacements. The key file records the scheme, so that a key keeps its replacements
+//! when Sagiri learns a new scheme. A key moves to a newer scheme only through
+//! [`Key::upgrade_scheme`].
+//!
+//! The key file holds the 32 key bytes as 64 lowercase hex characters and a newline. A
+//! second line, `scheme ` followed by the label and a newline, names the scheme; a file
+//! without it is [`Scheme::V1`]. The file must not be readable or writable by group or
+//! others.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -19,16 +26,95 @@ use crate::paths::{PathError, data_dir_with};
 
 const KEY_LEN: usize = 32;
 const HEX: &[u8; 16] = b"0123456789abcdef";
+/// Start of the scheme line of a key file.
+const MARK: &[u8] = b"scheme ";
+/// Longest key file that is read: the key line and a scheme line with a long label.
+const MAX_FILE: usize = KEY_LEN * 2 + 1 + 128;
+
+/// The version of the derivation that turns a key into replacements.
+///
+/// The label of the scheme begins every HMAC input. The same key gives unrelated
+/// replacements under two schemes, and under one scheme the same replacements in every
+/// version of Sagiri. A rule may behave differently under a newer scheme; see
+/// [`Context::scheme`](crate::rule::Context::scheme).
+///
+/// ```
+/// use sagiri_core::key::Scheme;
+///
+/// assert_eq!(Scheme::V1.label(), "sagiri/v1");
+/// assert_eq!(Scheme::NEWEST, Scheme::V2);
+/// assert_eq!(Scheme::from_label("sagiri/v2"), Some(Scheme::V2));
+/// assert_eq!(Scheme::from_label("sagiri/v9"), None);
+/// assert!(Scheme::V1 < Scheme::V2);
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub enum Scheme {
+    /// `sagiri/v1`, the scheme of every key file without a scheme line.
+    V1,
+    /// `sagiri/v2`, the scheme of a key created by this version.
+    V2,
+}
+
+impl Scheme {
+    /// The scheme a new key gets.
+    pub const NEWEST: Scheme = Scheme::V2;
+
+    /// Every scheme, oldest first.
+    pub const ALL: [Scheme; 2] = [Scheme::V1, Scheme::V2];
+
+    /// The label of the scheme, as in the key file and at the start of every HMAC input.
+    pub fn label(self) -> &'static str {
+        match self {
+            Scheme::V1 => "sagiri/v1",
+            Scheme::V2 => "sagiri/v2",
+        }
+    }
+
+    /// The scheme with this label, if this version of Sagiri knows it.
+    pub fn from_label(label: &str) -> Option<Scheme> {
+        Scheme::ALL.into_iter().find(|s| s.label() == label)
+    }
+}
+
+impl fmt::Display for Scheme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// What [`Key::upgrade_scheme`] did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Upgrade {
+    /// The key already uses [`Scheme::NEWEST`]. The file is unchanged.
+    AlreadyNewest,
+    /// The key used the older scheme `from` and now uses [`Scheme::NEWEST`]. Every
+    /// replacement of the key changes.
+    Moved {
+        /// The scheme of the key before.
+        from: Scheme,
+    },
+}
 
 /// Errors creating, generating or loading a key.
 #[derive(Debug, thiserror::Error)]
 pub enum KeyError {
     /// The key file does not have the expected format.
     #[error(
-        "key file {} is malformed: expected 64 lowercase hex characters and a newline",
+        "key file {} is malformed: expected 64 lowercase hex characters and a newline, \
+         optionally followed by a scheme line",
         .path.display()
     )]
     Malformed {
+        /// The key file.
+        path: PathBuf,
+    },
+    /// The key file names a scheme this version does not know. A newer Sagiri wrote it.
+    #[error(
+        "key file {} uses a scheme this version of Sagiri does not know; \
+         a newer Sagiri wrote it",
+        .path.display()
+    )]
+    UnknownScheme {
         /// The key file.
         path: PathBuf,
     },
@@ -55,22 +141,25 @@ pub enum KeyError {
     Random(getrandom::Error),
 }
 
-/// 32 secret bytes. Zeroized on drop.
+/// 32 secret bytes and the [`Scheme`] they are used with. The bytes are zeroized on drop.
 ///
 /// The bytes cannot be read back through the public API, and [`Debug`](fmt::Debug)
-/// prints `Key(<redacted>)`. Hand the key to [`Pseudonymizer::new`] to use it.
+/// prints the scheme and no bytes. Hand the key to [`Pseudonymizer::new`] to use it.
 ///
 /// [`Pseudonymizer::new`]: crate::pseudo::Pseudonymizer::new
-pub struct Key(Zeroizing<[u8; KEY_LEN]>);
+pub struct Key {
+    bytes: Zeroizing<[u8; KEY_LEN]>,
+    scheme: Scheme,
+}
 
 impl fmt::Debug for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Key(<redacted>)")
+        write!(f, "Key(<redacted>, {})", self.scheme)
     }
 }
 
 impl Key {
-    /// A fresh key from the operating system's random source.
+    /// A fresh key from the operating system's random source, with [`Scheme::NEWEST`].
     ///
     /// # Errors
     ///
@@ -78,33 +167,62 @@ impl Key {
     pub fn generate() -> Result<Key, KeyError> {
         let mut b = [0u8; KEY_LEN];
         getrandom::fill(&mut b).map_err(KeyError::Random)?;
-        let key = Key::from_bytes(b);
+        let key = Key::from_bytes(b).with_scheme(Scheme::NEWEST);
         zeroize::Zeroize::zeroize(&mut b);
         Ok(key)
     }
 
-    /// Wraps existing key bytes.
+    /// Wraps existing key bytes, with [`Scheme::V1`] like a key file without a scheme line.
     ///
-    /// Any 32 bytes are a valid key. The same bytes always give the same replacements.
+    /// Any 32 bytes are a valid key. The same bytes under the same scheme always give the
+    /// same replacements.
     ///
     /// ```
-    /// use sagiri_core::key::Key;
+    /// use sagiri_core::key::{Key, Scheme};
     ///
     /// // The test key of the golden vectors: 0x00, 0x01, … 0x1f.
     /// let key = Key::from_bytes(std::array::from_fn(|i| i as u8));
-    /// assert_eq!(format!("{key:?}"), "Key(<redacted>)");
+    /// assert_eq!(key.scheme(), Scheme::V1);
+    /// assert_eq!(format!("{key:?}"), "Key(<redacted>, sagiri/v1)");
     /// ```
     pub fn from_bytes(bytes: [u8; 32]) -> Key {
-        Key(Zeroizing::new(bytes))
+        Key {
+            bytes: Zeroizing::new(bytes),
+            scheme: Scheme::V1,
+        }
+    }
+
+    /// The same key bytes under another scheme.
+    ///
+    /// ```
+    /// use sagiri_core::key::{Key, Scheme};
+    /// use sagiri_core::pseudo::Pseudonymizer;
+    ///
+    /// let bytes: [u8; 32] = std::array::from_fn(|i| i as u8);
+    /// let v1 = Key::from_bytes(bytes);
+    /// let v2 = Key::from_bytes(bytes).with_scheme(Scheme::V2);
+    /// assert_eq!(v2.scheme(), Scheme::V2);
+    /// let derive = |k: &Key| Pseudonymizer::new(k).mimic("doc", b"seed", "abc123");
+    /// assert_ne!(derive(&v1), derive(&v2));
+    /// ```
+    pub fn with_scheme(self, scheme: Scheme) -> Key {
+        Key { scheme, ..self }
+    }
+
+    /// The scheme the key is used with.
+    pub fn scheme(&self) -> Scheme {
+        self.scheme
     }
 
     pub(crate) fn as_bytes(&self) -> &[u8; KEY_LEN] {
-        &self.0
+        &self.bytes
     }
 
     /// Loads the key at `path`, creating it (and parent directories) if missing.
     ///
-    /// A new key is generated from the operating system's random source. Missing parent
+    /// A loaded key has the scheme its file names, [`Scheme::V1`] if the file names none.
+    /// A new key is generated from the operating system's random source and gets
+    /// [`Scheme::NEWEST`], which its file records. Missing parent
     /// directories are created with mode `0700`, the file with mode `0600`. The file
     /// appears atomically: a concurrent caller sees either no file or the whole key, and
     /// two callers racing to create it end up with the same key.
@@ -112,13 +230,15 @@ impl Key {
     /// # Errors
     ///
     /// - [`KeyError::Malformed`] if the file exists but is not 64 lowercase hex
-    ///   characters and a newline.
+    ///   characters and a newline, optionally followed by a scheme line.
+    /// - [`KeyError::UnknownScheme`] if the scheme line names a scheme this version does
+    ///   not know.
     /// - [`KeyError::InsecurePermissions`] if group or others have any access to the file.
     /// - [`KeyError::Io`] if a directory or the file cannot be created, read or written.
     /// - [`KeyError::Random`] if a new key is needed and no random bytes are available.
     ///
     /// ```
-    /// use sagiri_core::key::Key;
+    /// use sagiri_core::key::{Key, Scheme};
     /// use sagiri_core::pseudo::Pseudonymizer;
     /// use std::os::unix::fs::PermissionsExt;
     ///
@@ -130,6 +250,7 @@ impl Key {
     /// assert_eq!(mode & 0o777, 0o600);
     ///
     /// let again = Key::load_or_create(&path)?; // loads the same key
+    /// assert_eq!(again.scheme(), Scheme::NEWEST);
     /// let derive = |k: &Key| Pseudonymizer::new(k).mimic("doc", b"seed", "abc123");
     /// assert_eq!(derive(&first), derive(&again));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -154,34 +275,108 @@ impl Key {
         let key = Key::generate()?;
         // Write a private temp file first and publish it with an atomic hard link, so a
         // concurrent reader never sees a partial key and a failed write leaves nothing behind.
-        let mut suffix = [0u8; 8];
-        getrandom::fill(&mut suffix).map_err(KeyError::Random)?;
-        let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-        tmp_name.push(format!(".tmp{:016x}", u64::from_be_bytes(suffix)));
-        let tmp = path.with_file_name(tmp_name);
-        let written = (|| {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&tmp)?;
-            let mut line = Zeroizing::new([0u8; KEY_LEN * 2 + 1]);
-            for (i, b) in key.as_bytes().iter().enumerate() {
-                line[2 * i] = HEX[(b >> 4) as usize];
-                line[2 * i + 1] = HEX[(b & 15) as usize];
-            }
-            line[KEY_LEN * 2] = b'\n';
-            f.write_all(&line[..])?;
-            f.sync_all()?;
-            fs::hard_link(&tmp, path)
-        })();
-        let _ = fs::remove_file(&tmp);
-        match written {
+        match write_then(path, &key, |tmp| fs::hard_link(tmp, path))? {
             Ok(()) => Ok(key),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => load(path),
             Err(e) => Err(io_err(e)),
         }
     }
+
+    /// Moves the key at `path` to [`Scheme::NEWEST`]. Every replacement of the key changes.
+    ///
+    /// The key bytes stay the same; only the scheme line of the file is rewritten. The new
+    /// file replaces the old one atomically and has mode `0600`. If `path` is a symbolic
+    /// link, the file it points to is rewritten. A key that already uses the newest scheme
+    /// is left alone. Nothing is created: a missing file is an error.
+    ///
+    /// # Errors
+    ///
+    /// The errors of loading the file (see [`load_or_create`](Self::load_or_create)), and
+    /// [`KeyError::Io`] if the file is missing or cannot be rewritten.
+    ///
+    /// ```
+    /// use sagiri_core::key::{Key, Scheme, Upgrade};
+    /// use std::io::Write;
+    /// use std::os::unix::fs::OpenOptionsExt;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = dir.path().join("key");
+    /// // A key file without a scheme line, as Sagiri 0.1 writes it.
+    /// let hex: String = (0u8..32).map(|b| format!("{b:02x}")).collect();
+    /// std::fs::OpenOptions::new()
+    ///     .write(true)
+    ///     .create_new(true)
+    ///     .mode(0o600)
+    ///     .open(&path)?
+    ///     .write_all(format!("{hex}\n").as_bytes())?;
+    /// assert_eq!(Key::load_or_create(&path)?.scheme(), Scheme::V1);
+    ///
+    /// assert_eq!(Key::upgrade_scheme(&path)?, Upgrade::Moved { from: Scheme::V1 });
+    /// assert_eq!(Key::load_or_create(&path)?.scheme(), Scheme::V2);
+    /// assert_eq!(Key::upgrade_scheme(&path)?, Upgrade::AlreadyNewest);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn upgrade_scheme(path: &Path) -> Result<Upgrade, KeyError> {
+        let io_err = |source| KeyError::Io {
+            path: path.to_path_buf(),
+            source,
+        };
+        let key = load(path)?;
+        let from = key.scheme();
+        if from == Scheme::NEWEST {
+            return Ok(Upgrade::AlreadyNewest);
+        }
+        let target = fs::canonicalize(path).map_err(io_err)?;
+        let key = key.with_scheme(Scheme::NEWEST);
+        write_then(&target, &key, |tmp| fs::rename(tmp, &target))?.map_err(io_err)?;
+        Ok(Upgrade::Moved { from })
+    }
+}
+
+/// Writes the key file content of `key` to a new private temp file next to `path`, calls
+/// `publish` with the temp file and removes the temp file afterwards.
+///
+/// The outer error is a failure to get random bytes for the temp file name, the inner one
+/// a failure to write or publish the file.
+fn write_then(
+    path: &Path,
+    key: &Key,
+    publish: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<io::Result<()>, KeyError> {
+    let mut suffix = [0u8; 8];
+    getrandom::fill(&mut suffix).map_err(KeyError::Random)?;
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(format!(".tmp{:016x}", u64::from_be_bytes(suffix)));
+    let tmp = path.with_file_name(tmp_name);
+    let written = (|| {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(&encode(key))?;
+        f.sync_all()?;
+        publish(&tmp)
+    })();
+    let _ = fs::remove_file(&tmp);
+    Ok(written)
+}
+
+/// The key file content: the key line, and a scheme line unless the scheme is
+/// [`Scheme::V1`], so that a `sagiri/v1` file keeps the format of Sagiri 0.1.
+fn encode(key: &Key) -> Zeroizing<Vec<u8>> {
+    let mut out = Zeroizing::new(Vec::with_capacity(MAX_FILE));
+    for b in key.as_bytes() {
+        out.push(HEX[(b >> 4) as usize]);
+        out.push(HEX[(b & 15) as usize]);
+    }
+    out.push(b'\n');
+    if key.scheme() != Scheme::V1 {
+        out.extend_from_slice(MARK);
+        out.extend_from_slice(key.scheme().label().as_bytes());
+        out.push(b'\n');
+    }
+    out
 }
 
 fn load(path: &Path) -> Result<Key, KeyError> {
@@ -199,13 +394,13 @@ fn load(path: &Path) -> Result<Key, KeyError> {
     let malformed = || KeyError::Malformed {
         path: path.to_path_buf(),
     };
-    // Read at most one byte more than a valid file, so a huge file is cheap to reject.
-    let mut buf = Zeroizing::new(Vec::with_capacity(KEY_LEN * 2 + 2));
+    // Read at most one byte more than the longest file, so a huge file is cheap to reject.
+    let mut buf = Zeroizing::new(Vec::with_capacity(MAX_FILE + 1));
     (&mut file)
-        .take((KEY_LEN * 2 + 2) as u64)
+        .take((MAX_FILE + 1) as u64)
         .read_to_end(&mut buf)
         .map_err(io_err)?;
-    if buf.len() != KEY_LEN * 2 + 1 || buf[KEY_LEN * 2] != b'\n' {
+    if buf.len() < KEY_LEN * 2 + 1 || buf[KEY_LEN * 2] != b'\n' {
         return Err(malformed());
     }
     let mut bytes = Zeroizing::new([0u8; KEY_LEN]);
@@ -214,7 +409,29 @@ fn load(path: &Path) -> Result<Key, KeyError> {
         let lo = nibble(buf[2 * i + 1]).ok_or_else(malformed)?;
         *byte = hi << 4 | lo;
     }
-    Ok(Key::from_bytes(*bytes))
+    let rest = &buf[KEY_LEN * 2 + 1..];
+    let scheme = if rest.is_empty() {
+        Scheme::V1
+    } else {
+        // Anything after the key line must be one scheme line. A scheme line with a label
+        // this version does not know, or one too long to read, comes from a newer Sagiri.
+        let label = rest.strip_prefix(MARK).ok_or_else(malformed)?;
+        let unknown = || KeyError::UnknownScheme {
+            path: path.to_path_buf(),
+        };
+        if buf.len() > MAX_FILE {
+            return Err(unknown());
+        }
+        let label = label.strip_suffix(b"\n").ok_or_else(malformed)?;
+        if label.contains(&b'\n') {
+            return Err(malformed());
+        }
+        std::str::from_utf8(label)
+            .ok()
+            .and_then(Scheme::from_label)
+            .ok_or_else(unknown)?
+    };
+    Ok(Key::from_bytes(*bytes).with_scheme(scheme))
 }
 
 fn nibble(c: u8) -> Option<u8> {
@@ -269,6 +486,8 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    const GOOD: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
     fn mode(p: &Path) -> u32 {
         fs::metadata(p).unwrap().permissions().mode() & 0o777
     }
@@ -294,10 +513,138 @@ mod tests {
         let k2 = Key::load_or_create(&path).unwrap();
         assert_eq!(k1.as_bytes(), k2.as_bytes());
         let text = fs::read_to_string(&path).unwrap();
-        assert_eq!(text.len(), 65);
+        assert_eq!(text.len(), 65 + "scheme sagiri/v2\n".len());
         // No temp file is left behind.
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
         assert!(text.ends_with('\n'));
+    }
+
+    #[test]
+    fn new_key_gets_the_newest_scheme() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("key");
+        let created = Key::load_or_create(&path).unwrap();
+        assert_eq!(created.scheme(), Scheme::NEWEST);
+        let text = fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1], format!("scheme {}", Scheme::NEWEST.label()));
+        assert_eq!(Key::load_or_create(&path).unwrap().scheme(), Scheme::NEWEST);
+        assert_eq!(Key::generate().unwrap().scheme(), Scheme::NEWEST);
+    }
+
+    #[test]
+    fn unmarked_key_is_v1() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("key");
+        write_private(&path, format!("{GOOD}\n").as_bytes());
+        let key = Key::load_or_create(&path).unwrap();
+        assert_eq!(key.scheme(), Scheme::V1);
+        assert_eq!(Key::from_bytes([0; 32]).scheme(), Scheme::V1);
+        // An explicit mark of a known label is read as well.
+        let marked = tmp.path().join("marked");
+        write_private(&marked, format!("{GOOD}\nscheme sagiri/v1\n").as_bytes());
+        assert_eq!(Key::load_or_create(&marked).unwrap().scheme(), Scheme::V1);
+        let v2 = tmp.path().join("v2");
+        write_private(&v2, format!("{GOOD}\nscheme sagiri/v2\n").as_bytes());
+        let v2 = Key::load_or_create(&v2).unwrap();
+        assert_eq!(v2.scheme(), Scheme::V2);
+        assert_eq!(v2.as_bytes(), key.as_bytes());
+    }
+
+    #[test]
+    fn unknown_scheme_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let long = format!("{GOOD}\nscheme sagiri/{}\n", "x".repeat(300));
+        let cases = [
+            format!("{GOOD}\nscheme sagiri/v3\n"),
+            format!("{GOOD}\nscheme \n"),
+            format!("{GOOD}\nscheme sagiri/v2 \n"),
+            format!("{GOOD}\nscheme SAGIRI/V2\n"),
+            long,
+        ];
+        for (i, content) in cases.iter().enumerate() {
+            let path = tmp.path().join(format!("key{i}"));
+            write_private(&path, content.as_bytes());
+            let err = Key::load_or_create(&path).unwrap_err();
+            assert!(matches!(err, KeyError::UnknownScheme { .. }), "case {i}");
+            let msg = err.to_string();
+            assert!(msg.contains(path.to_str().unwrap()), "case {i}");
+            assert!(msg.contains("newer Sagiri"), "case {i}");
+            // No content of the file: neither key bytes nor the label.
+            assert!(!msg.contains(&GOOD[..16]), "case {i}");
+            assert!(!msg.contains("sagiri/v"), "case {i}");
+            assert!(!msg.contains("scheme sagiri"), "case {i}");
+            // The file is left alone.
+            assert_eq!(fs::read_to_string(&path).unwrap(), *content, "case {i}");
+        }
+    }
+
+    #[test]
+    fn upgrade_rewrites_the_mark_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("key");
+        write_private(&path, format!("{GOOD}\n").as_bytes());
+        let before = Key::load_or_create(&path).unwrap();
+        assert_eq!(
+            Key::upgrade_scheme(&path).unwrap(),
+            Upgrade::Moved { from: Scheme::V1 }
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("{GOOD}\nscheme sagiri/v2\n")
+        );
+        assert_eq!(mode(&path), 0o600);
+        let after = Key::load_or_create(&path).unwrap();
+        assert_eq!(after.as_bytes(), before.as_bytes());
+        assert_eq!(after.scheme(), Scheme::V2);
+        // A second move does nothing.
+        assert_eq!(Key::upgrade_scheme(&path).unwrap(), Upgrade::AlreadyNewest);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn upgrade_follows_a_symlink_and_creates_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        write_private(&real, format!("{GOOD}\n").as_bytes());
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        Key::upgrade_scheme(&link).unwrap();
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(Key::load_or_create(&real).unwrap().scheme(), Scheme::V2);
+
+        let missing = tmp.path().join("missing");
+        assert!(matches!(
+            Key::upgrade_scheme(&missing),
+            Err(KeyError::Io { .. })
+        ));
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn upgrade_refuses_what_load_refuses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let unknown = tmp.path().join("unknown");
+        let content = format!("{GOOD}\nscheme sagiri/v3\n");
+        write_private(&unknown, content.as_bytes());
+        assert!(matches!(
+            Key::upgrade_scheme(&unknown),
+            Err(KeyError::UnknownScheme { .. })
+        ));
+        assert_eq!(fs::read_to_string(&unknown).unwrap(), content);
+        let open = tmp.path().join("open");
+        write_private(&open, format!("{GOOD}\n").as_bytes());
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            Key::upgrade_scheme(&open),
+            Err(KeyError::InsecurePermissions { .. })
+        ));
     }
 
     #[test]
@@ -333,7 +680,7 @@ mod tests {
 
     #[test]
     fn rejects_malformed_files_without_leaking_content() {
-        let good = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let good = GOOD;
         let cases = [
             good[..63].to_string() + "\n",
             good.to_string() + "00\n",
@@ -342,6 +689,12 @@ mod tests {
             good.to_string(),
             good.to_string() + "\r\n",
             String::new(),
+            good.to_string() + "\n\n",
+            good.to_string() + "\n" + good + "\n",
+            good.to_string() + "\nscheme=sagiri/v2\n",
+            good.to_string() + "\nscheme sagiri/v2",
+            good.to_string() + "\nscheme sagiri/v2\nscheme sagiri/v2\n",
+            good.replace("00", "zz") + "\nscheme sagiri/v2\n",
         ];
         let tmp = tempfile::tempdir().unwrap();
         for (i, content) in cases.iter().enumerate() {
@@ -372,8 +725,10 @@ mod tests {
     fn debug_is_redacted() {
         let k = Key::from_bytes([0xab; 32]);
         let s = format!("{k:?}");
-        assert_eq!(s, "Key(<redacted>)");
+        assert_eq!(s, "Key(<redacted>, sagiri/v1)");
         assert!(!s.contains("ab"));
+        let s = format!("{:?}", Key::from_bytes([0xab; 32]).with_scheme(Scheme::V2));
+        assert_eq!(s, "Key(<redacted>, sagiri/v2)");
     }
 
     #[test]

@@ -60,6 +60,13 @@ enum Cmd {
     Status,
     /// End the session process.
     Quit,
+    /// Move the key file to the newest scheme. Every replacement changes; a running
+    /// session keeps the old scheme until it is restarted.
+    UpgradeScheme {
+        /// Key file to use instead of `SAGIRI_KEY_FILE` or the default location.
+        #[arg(long, value_name = "PATH")]
+        key_file: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -74,19 +81,26 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> anyhow::Result<u8> {
-    let socket = socket_path(cli.socket)?;
     let command = match cli.command {
         Cmd::Run {
             active,
             key_file,
             config,
-        } => return run_daemon(socket, active, setup::Options { key_file, config }),
+        } => {
+            let socket = socket_path(cli.socket)?;
+            return run_daemon(socket, active, setup::Options { key_file, config });
+        }
+        Cmd::UpgradeScheme { key_file } => {
+            println!("{}", setup::upgrade_scheme(key_file.as_deref())?);
+            return Ok(0);
+        }
         Cmd::Start => Command::Start,
         Cmd::Stop => Command::Stop,
         Cmd::Toggle => Command::Toggle,
         Cmd::Status => Command::Status,
         Cmd::Quit => Command::Quit,
     };
+    let socket = socket_path(cli.socket)?;
     let active = control::request(&socket, command)?;
     println!("{}", control::reply_line(active));
     Ok(0)

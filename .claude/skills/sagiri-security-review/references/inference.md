@@ -24,7 +24,8 @@ must be in the leakage budget.
 Read these two files completely whenever the scope touches them, and whenever a rule in
 the scope uses a primitive in a new way.
 
-**Domain separation.** Every HMAC input is `"sagiri/v1" 0 domain 0 message`.
+**Domain separation.** Every HMAC input is `label 0 domain 0 message`, where `label` is the
+scheme label of the key (`sagiri/v1` or `sagiri/v2`).
 
 - The encoding must be injective: two different (domain, message) pairs never give the
   same HMAC input. The domain may not contain a NUL byte (asserted); the message comes
