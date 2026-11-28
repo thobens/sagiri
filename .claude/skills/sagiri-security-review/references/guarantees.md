@@ -296,8 +296,9 @@ project decides: it becomes a row of the budget, an accepted limit, or a ticket.
 A review proposes directions for fixes. These rules limit them:
 
 - **Golden vectors are a compatibility contract.** A fix that changes any replacement for
-  an existing key is a breaking change. It needs its own ticket and a new scheme label
-  next to `sagiri/v1`. Say so in the finding; do not propose it as a small patch.
+  an existing key is a breaking change. It needs its own ticket and goes in under a scheme
+  label that no released version has used yet (rule "Schemes" in `tickets/README.md`,
+  "How consistency works"). Say so in the finding; do not propose it as a small patch.
 - **A fix that makes detection stricter can mangle ordinary text.** Rules validate before
   they report, because a false positive damages the user's text. Weigh a miss against the
   false positives its fix would cause, and say which one the finding accepts.

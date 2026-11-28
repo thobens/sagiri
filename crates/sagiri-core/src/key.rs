@@ -289,10 +289,15 @@ impl Key {
     /// link, the file it points to is rewritten. A key that already uses the newest scheme
     /// is left alone. Nothing is created: a missing file is an error.
     ///
+    /// The new file is a new inode. Other hard links to the old file keep the old content
+    /// and so the old scheme. If the file is replaced by another one while the key is
+    /// moved, the move fails and leaves the other file alone.
+    ///
     /// # Errors
     ///
     /// The errors of loading the file (see [`load_or_create`](Self::load_or_create)), and
-    /// [`KeyError::Io`] if the file is missing or cannot be rewritten.
+    /// [`KeyError::Io`] if the file is missing, cannot be rewritten or was replaced during
+    /// the move.
     ///
     /// ```
     /// use sagiri_core::key::{Key, Scheme, Upgrade};
@@ -321,16 +326,33 @@ impl Key {
             path: path.to_path_buf(),
             source,
         };
-        let key = load(path)?;
-        let from = key.scheme();
+        // Resolve first and read the resolved file, so that the file read is the one
+        // replaced even if a symbolic link on the way changes.
+        let target = fs::canonicalize(path).map_err(io_err)?;
+        let loaded = load_file(&target)?;
+        let from = loaded.key.scheme();
         if from == Scheme::NEWEST {
             return Ok(Upgrade::AlreadyNewest);
         }
-        let target = fs::canonicalize(path).map_err(io_err)?;
-        let key = key.with_scheme(Scheme::NEWEST);
-        write_then(&target, &key, |tmp| fs::rename(tmp, &target))?.map_err(io_err)?;
+        let key = loaded.key.with_scheme(Scheme::NEWEST);
+        write_then(&target, &key, |tmp| {
+            replace_if_unchanged(tmp, &target, (loaded.dev, loaded.ino))
+        })?
+        .map_err(io_err)?;
         Ok(Upgrade::Moved { from })
     }
+}
+
+/// Renames `tmp` over `target` unless `target` is no longer the file `id` (device, inode)
+/// names, so that a file that replaced the one read in the meantime is not overwritten.
+fn replace_if_unchanged(tmp: &Path, target: &Path, id: (u64, u64)) -> io::Result<()> {
+    let now = fs::symlink_metadata(target)?;
+    if (now.dev(), now.ino()) != id {
+        return Err(io::Error::other(
+            "the key file was replaced during the move",
+        ));
+    }
+    fs::rename(tmp, target)
 }
 
 /// Writes the key file content of `key` to a new private temp file next to `path`, calls
@@ -379,7 +401,18 @@ fn encode(key: &Key) -> Zeroizing<Vec<u8>> {
     out
 }
 
+/// A loaded key and the identity (device and inode) of the file it was read from.
+struct Loaded {
+    key: Key,
+    dev: u64,
+    ino: u64,
+}
+
 fn load(path: &Path) -> Result<Key, KeyError> {
+    load_file(path).map(|l| l.key)
+}
+
+fn load_file(path: &Path) -> Result<Loaded, KeyError> {
     let io_err = |source| KeyError::Io {
         path: path.to_path_buf(),
         source,
@@ -413,25 +446,41 @@ fn load(path: &Path) -> Result<Key, KeyError> {
     let scheme = if rest.is_empty() {
         Scheme::V1
     } else {
-        // Anything after the key line must be one scheme line. A scheme line with a label
-        // this version does not know, or one too long to read, comes from a newer Sagiri.
+        // Anything after the key line must be one scheme line with a label of the form
+        // `sagiri/v<digits>`. Such a label that this version does not know, or one too long
+        // to read, comes from a newer Sagiri; any other line is malformed.
         let label = rest.strip_prefix(MARK).ok_or_else(malformed)?;
         let unknown = || KeyError::UnknownScheme {
             path: path.to_path_buf(),
         };
-        if buf.len() > MAX_FILE {
-            return Err(unknown());
-        }
-        let label = label.strip_suffix(b"\n").ok_or_else(malformed)?;
-        if label.contains(&b'\n') {
+        let (label, complete) = match label.strip_suffix(b"\n") {
+            Some(label) if buf.len() <= MAX_FILE => (label, true),
+            _ if buf.len() > MAX_FILE => (label, false),
+            _ => return Err(malformed()),
+        };
+        if !is_label_form(label) {
             return Err(malformed());
+        }
+        if !complete {
+            return Err(unknown());
         }
         std::str::from_utf8(label)
             .ok()
             .and_then(Scheme::from_label)
             .ok_or_else(unknown)?
     };
-    Ok(Key::from_bytes(*bytes).with_scheme(scheme))
+    Ok(Loaded {
+        key: Key::from_bytes(*bytes).with_scheme(scheme),
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })
+}
+
+/// True if `label` has the form of a scheme label: `sagiri/v` and one or more digits.
+fn is_label_form(label: &[u8]) -> bool {
+    label
+        .strip_prefix(b"sagiri/v")
+        .is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit))
 }
 
 fn nibble(c: u8) -> Option<u8> {
@@ -555,12 +604,11 @@ mod tests {
     #[test]
     fn unknown_scheme_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
-        let long = format!("{GOOD}\nscheme sagiri/{}\n", "x".repeat(300));
+        // A label too long to read: the part that is read has the form of a label.
+        let long = format!("{GOOD}\nscheme sagiri/v{}\n", "9".repeat(300));
         let cases = [
             format!("{GOOD}\nscheme sagiri/v3\n"),
-            format!("{GOOD}\nscheme \n"),
-            format!("{GOOD}\nscheme sagiri/v2 \n"),
-            format!("{GOOD}\nscheme SAGIRI/V2\n"),
+            format!("{GOOD}\nscheme sagiri/v10\n"),
             long,
         ];
         for (i, content) in cases.iter().enumerate() {
@@ -575,6 +623,7 @@ mod tests {
             assert!(!msg.contains(&GOOD[..16]), "case {i}");
             assert!(!msg.contains("sagiri/v"), "case {i}");
             assert!(!msg.contains("scheme sagiri"), "case {i}");
+            assert!(!msg.contains("999"), "case {i}");
             // The file is left alone.
             assert_eq!(fs::read_to_string(&path).unwrap(), *content, "case {i}");
         }
@@ -695,6 +744,15 @@ mod tests {
             good.to_string() + "\nscheme sagiri/v2",
             good.to_string() + "\nscheme sagiri/v2\nscheme sagiri/v2\n",
             good.replace("00", "zz") + "\nscheme sagiri/v2\n",
+            // Lines that are no scheme label, so no newer Sagiri wrote them.
+            good.to_string() + "\nscheme \n",
+            good.to_string() + "\nscheme sagiri/v\n",
+            good.to_string() + "\nscheme sagiri/v2 \n",
+            good.to_string() + "\nscheme sagiri/v2\r\n",
+            good.to_string() + "\nscheme SAGIRI/V2\n",
+            good.to_string() + "\nscheme sagiri/x2\n",
+            // Too long to read, and the part that is read is no label.
+            good.to_string() + "\nscheme sagiri/" + &"x".repeat(300) + "\n",
         ];
         let tmp = tempfile::tempdir().unwrap();
         for (i, content) in cases.iter().enumerate() {
@@ -704,8 +762,42 @@ mod tests {
             assert!(matches!(err, KeyError::Malformed { .. }), "case {i}");
             let msg = err.to_string();
             assert!(!msg.contains(&good[..16]), "case {i}");
+            assert!(!msg.contains("xxx"), "case {i}");
             assert!(msg.contains(path.to_str().unwrap()));
         }
+    }
+
+    #[test]
+    fn upgrade_leaves_a_replaced_file_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("key");
+        write_private(&path, format!("{GOOD}\n").as_bytes());
+        let meta = fs::metadata(&path).unwrap();
+        let id = (meta.dev(), meta.ino());
+        // Another file takes the place of the one read.
+        let other = tmp.path().join("other");
+        write_private(&other, b"other\n");
+        fs::rename(&other, &path).unwrap();
+        let new = tmp.path().join("new");
+        write_private(&new, b"new\n");
+        assert!(replace_if_unchanged(&new, &path, id).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "other\n");
+        // The file read is still in place: it is replaced.
+        let meta = fs::metadata(&path).unwrap();
+        replace_if_unchanged(&new, &path, (meta.dev(), meta.ino())).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
+    }
+
+    #[test]
+    fn upgrade_leaves_other_hard_links_on_the_old_scheme() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("key");
+        write_private(&path, format!("{GOOD}\n").as_bytes());
+        let link = tmp.path().join("link");
+        fs::hard_link(&path, &link).unwrap();
+        Key::upgrade_scheme(&path).unwrap();
+        assert_eq!(Key::load_or_create(&path).unwrap().scheme(), Scheme::V2);
+        assert_eq!(Key::load_or_create(&link).unwrap().scheme(), Scheme::V1);
     }
 
     #[test]

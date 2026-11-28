@@ -4,8 +4,10 @@
 //! outputs differ because the label begins every HMAC input. The tickets that change a rule
 //! under `sagiri/v2` add their vectors here.
 //!
-//! Changing any expected value here is a breaking change: the replacements of every key
-//! with this scheme change.
+//! Until a release has shipped `sagiri/v2`, the tickets that change rules under it (0052,
+//! 0070 and the one for query values) may change these vectors. Once a release has shipped
+//! it, the vectors are frozen: changing any expected value is then a breaking change, since
+//! the replacements of every key with this scheme change.
 
 use sagiri_core::engine::Engine;
 use sagiri_core::key::{Key, Scheme};
