@@ -298,16 +298,20 @@ project decides: it becomes a row of the budget, an accepted limit, or a ticket.
   not decided.
 - **The field after a cut URL is on its own.** Since ticket 0044 a URL ends at a `,`, `;`
   or `|` in its host, and the next field is detected as if it stood alone. Before, the URL
-  took it in and replaced its query values. Two cases now keep a query value in the clear
-  that was replaced before, and the same field alone keeps it as well:
+  took it in and replaced its query values. Now a query value in the next field is
+  replaced only if that field is itself a detected URL; the same field alone keeps it as
+  well. Examples that keep the token:
   - A URL without a scheme: the hostname rule replaces the host, the token stays.
     `https://www.acme-corp.com;git.acme-corp.com/reset?token=s3cretvalue`
-  - A URL right after a letter or digit: the URL rule skips it as it skips `1https://...`
-    alone, the hostname rule replaces the host, the token stays.
+  - A path or query without a host: nothing is replaced.
+    `https://www.acme-corp.com,reset?token=s3cretvalue`
+  - A URL right after a digit or a non-ASCII letter: the URL rule skips it as it skips
+    `1https://...` alone, the hostname rule replaces the host, the token stays. (After an
+    ASCII letter the letter becomes part of the scheme and the URL is detected.)
     `https://www.acme-corp.com;1https://git.acme-corp.com/?token=s3cretvalue`
 
-  Whether a query after a host without a scheme is replaced, and whether a URL after a
-  letter or digit is detected, is not decided. `tests/url_field_separator.rs` pins both.
+  `tests/url_field_separator.rs` pins this. Ticket 0073 replaces the query values of the
+  field after a cut URL.
 - **A6 and core dumps.** The adversary table lists a core dump among the diagnostics; the
   accepted limits call a core dump of pasted text hardening for an out-of-scope
   adversary. Ticket 0062 (`LimitCORE=0` in the unit) covers session mode either way.
