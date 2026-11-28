@@ -1,0 +1,68 @@
+//! Inputs that once took time quadratic in their length. Test key: bytes 0x00..=0x1f.
+//!
+//! No exact timing: a quadratic path takes minutes at these sizes in a debug build, a
+//! linear one well under a second, so a generous bound separates them.
+
+use std::time::{Duration, Instant};
+
+use sagiri_core::engine::Engine;
+use sagiri_core::key::Key;
+use sagiri_core::pseudo::Pseudonymizer;
+use sagiri_core::rules::default_rules;
+
+const SIZE: usize = 400_000;
+const LIMIT: Duration = Duration::from_secs(10);
+
+fn test_engine() -> Engine {
+    let mut b = [0u8; 32];
+    for (i, x) in b.iter_mut().enumerate() {
+        *x = i as u8;
+    }
+    Engine::new(Pseudonymizer::new(&Key::from_bytes(b)), default_rules())
+}
+
+/// `head`, then `piece` repeated until the text has about `SIZE` bytes, then `tail`.
+fn build(head: &str, piece: &str, tail: &str) -> String {
+    let mut s = String::with_capacity(SIZE + head.len() + tail.len());
+    s.push_str(head);
+    while s.len() < SIZE {
+        s.push_str(piece);
+    }
+    s.push_str(tail);
+    s
+}
+
+#[test]
+fn worst_case_inputs_finish() {
+    let e = test_engine();
+    let cases = [
+        ("closing brackets", build("https://a.test/", ")", "")),
+        ("escapes", build("http://localhost/?q=", "a%41", "")),
+        ("url host labels", build("http://", "a.", "com/")),
+        ("file extensions", build("acme-corp.com", ".log", "")),
+    ];
+    for (name, text) in cases {
+        let t = Instant::now();
+        let out = e.obfuscate(&text);
+        let took = t.elapsed();
+        assert!(took < LIMIT, "{name}: {took:?}");
+        assert_eq!(out.len(), text.len(), "{name}");
+    }
+}
+
+#[test]
+fn long_url_host_is_replaced() {
+    let e = test_engine();
+    let host = format!("{}com", "ab.".repeat(299));
+    assert_eq!(host.split('.').count(), 300);
+    let out = e.obfuscate(&format!("https://{host}/x?y=1"));
+    let new_host = out
+        .strip_prefix("https://")
+        .and_then(|s| s.split_once('/'))
+        .map(|(h, _)| h)
+        .unwrap();
+    assert_ne!(new_host, host);
+    assert_eq!(new_host.len(), host.len());
+    assert!(!out.contains('\n'));
+    assert_eq!(e.obfuscate(&format!("https://{host}/x?y=1")), out);
+}

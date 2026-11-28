@@ -1,7 +1,7 @@
 ---
 id: "0043"
 title: Make the URL and hostname rules linear in the length of the input
-status: todo
+status: done
 depends_on: ["0006"]
 ---
 

@@ -16,28 +16,33 @@ static URL_CANDIDATE: LazyLock<Regex> =
 pub struct UrlRule;
 
 /// Length of `url` after trimming trailing punctuation and unmatched closing brackets.
+///
+/// Each bracket is counted once; trimming a closing bracket lowers its count.
 fn trimmed_len(url: &str) -> usize {
-    let mut s = url;
-    while let Some(last) = s.chars().next_back() {
-        let opener = match last {
-            ')' => '(',
-            ']' => '[',
-            '}' => '{',
-            '.' | ',' | ';' | ':' | '!' | '?' | '\'' => {
-                s = &s[..s.len() - 1];
-                continue;
+    let count = |c: u8| url.bytes().filter(|&b| b == c).count();
+    // (closer, closes, opens)
+    let mut brackets = [
+        (b')', count(b')'), count(b'(')),
+        (b']', count(b']'), count(b'[')),
+        (b'}', count(b'}'), count(b'{')),
+    ];
+    let b = url.as_bytes();
+    let mut len = b.len();
+    while len > 0 {
+        let last = b[len - 1];
+        if matches!(last, b'.' | b',' | b';' | b':' | b'!' | b'?' | b'\'') {
+            len -= 1;
+            continue;
+        }
+        match brackets.iter_mut().find(|(closer, _, _)| *closer == last) {
+            Some((_, closes, opens)) if *closes > *opens => {
+                *closes -= 1;
+                len -= 1;
             }
             _ => break,
-        };
-        let opens = s.chars().filter(|&c| c == opener).count();
-        let closes = s.chars().filter(|&c| c == last).count();
-        if closes > opens {
-            s = &s[..s.len() - 1];
-        } else {
-            break;
         }
     }
-    s.len()
+    len
 }
 
 impl Rule for UrlRule {
@@ -75,17 +80,16 @@ impl Rule for UrlRule {
 
 /// Applies `mimic` to the pieces of `value` between percent escapes; escapes are copied.
 /// Piece number `n` (counting from 0, one per preceding escape) is seeded with the whole
-/// value followed by `n` as 4 big-endian bytes.
+/// value followed by `n` as 4 big-endian bytes. The value is hashed once for all pieces.
 fn mimic_keeping_escapes(p: &Pseudonymizer, domain: &str, value: &str) -> String {
     let b = value.as_bytes();
+    let prefix = p.seed_prefix(domain, b);
     let mut out = String::with_capacity(value.len());
     let (mut start, mut i) = (0, 0);
     let mut index: u32 = 0;
     let mut flush = |out: &mut String, from: usize, to: usize| {
         if from < to {
-            let mut seed = b.to_vec();
-            seed.extend_from_slice(&index.to_be_bytes());
-            out.push_str(&p.mimic(domain, &seed, &value[from..to]));
+            out.push_str(&prefix.mimic(&index.to_be_bytes(), &value[from..to]));
         }
         index += 1;
     };
@@ -131,6 +135,19 @@ fn replace_userinfo(userinfo: &str, p: &Pseudonymizer) -> String {
     out
 }
 
+/// Longest DNS name in bytes, without a trailing dot.
+const MAX_HOSTNAME_LEN: usize = 253;
+
+/// A host longer than any DNS name is not mapped label by label: one `mimic` over the
+/// whole host, seeded by the lower-cased host.
+fn long_host(host: &str, ctx: &Context<'_>) -> String {
+    if ctx.is_allowed(host) {
+        return host.to_string();
+    }
+    let seed = host.to_ascii_lowercase();
+    ctx.pseudo().mimic("url-long-host", seed.as_bytes(), host)
+}
+
 fn replace_host_port(hostport: &str, ctx: &Context<'_>) -> String {
     if let Some(inner_and_rest) = hostport.strip_prefix('[') {
         return match inner_and_rest.split_once(']') {
@@ -149,6 +166,8 @@ fn replace_host_port(hostport: &str, ctx: &Context<'_>) -> String {
     } else if host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         // Digits and dots that are not an IPv4 address (`1.2.3`): left as they are.
         host.to_string()
+    } else if host.strip_suffix('.').unwrap_or(host).len() > MAX_HOSTNAME_LEN {
+        long_host(host, ctx)
     } else {
         hostname::pseudonymize(host, ctx)
     };

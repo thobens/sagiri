@@ -222,53 +222,87 @@ impl Pseudonymizer {
     /// assert_eq!(out.find(' '), Some(4));
     /// ```
     pub fn mimic(&self, domain: &str, seed: &[u8], shape: &str) -> String {
-        let has_content = shape.chars().any(|c| c.is_alphabetic() || c.is_numeric());
-        let mut retry: u32 = 0;
-        loop {
-            let out = if retry == 0 {
-                self.mimic_once(domain, seed, shape)
-            } else {
-                let mut s = seed.to_vec();
-                s.extend_from_slice(&retry.to_be_bytes());
-                self.mimic_once(domain, &s, shape)
-            };
-            if !has_content || out != shape {
-                return out;
-            }
-            retry += 1;
-        }
+        let mut base = self.domain_mac(domain);
+        base.update(seed);
+        mimic_from(&base, shape)
     }
 
-    fn mimic_once(&self, domain: &str, seed: &[u8], shape: &str) -> String {
-        let mut st = self.stream(domain, seed);
-        let mut out = String::with_capacity(shape.len());
-        let mut vowel_next = false;
-        let mut in_run = false;
-        for c in shape.chars() {
-            if c.is_alphabetic() {
-                if !in_run {
-                    vowel_next = st.below(2) == 1;
-                    in_run = true;
-                }
-                let set = if vowel_next { VOWELS } else { CONSONANTS };
-                let l = *st.pick(set) as char;
-                vowel_next = !vowel_next;
-                out.push(if c.is_uppercase() {
-                    l.to_ascii_uppercase()
-                } else {
-                    l
-                });
+    /// The HMAC state of `mimic(domain, prefix ‖ …)` after `prefix`, for seeds that share
+    /// a long prefix. [`SeedPrefix::mimic`] with `suffix` gives exactly
+    /// `self.mimic(domain, prefix ‖ suffix, shape)` without hashing `prefix` again.
+    pub(crate) fn seed_prefix(&self, domain: &str, prefix: &[u8]) -> SeedPrefix {
+        let mut base = self.domain_mac(domain);
+        base.update(prefix);
+        SeedPrefix { base }
+    }
+}
+
+/// A domain and a seed prefix already absorbed; see [`Pseudonymizer::seed_prefix`].
+pub(crate) struct SeedPrefix {
+    base: HmacSha256,
+}
+
+impl SeedPrefix {
+    /// Same as [`Pseudonymizer::mimic`] with the seed `prefix ‖ suffix`.
+    pub(crate) fn mimic(&self, suffix: &[u8], shape: &str) -> String {
+        let mut base = self.base.clone();
+        base.update(suffix);
+        mimic_from(&base, shape)
+    }
+}
+
+/// `mimic` for the HMAC state `base` = domain and seed absorbed. Retry `r > 0` appends
+/// `r` as 4 big-endian bytes to the seed.
+fn mimic_from(base: &HmacSha256, shape: &str) -> String {
+    let has_content = shape.chars().any(|c| c.is_alphabetic() || c.is_numeric());
+    let mut retry: u32 = 0;
+    loop {
+        let mut m = base.clone();
+        if retry != 0 {
+            m.update(&retry.to_be_bytes());
+        }
+        let out = mimic_once(m, shape);
+        if !has_content || out != shape {
+            return out;
+        }
+        retry += 1;
+    }
+}
+
+fn mimic_once(base: HmacSha256, shape: &str) -> String {
+    let mut st = DetStream {
+        base,
+        counter: 0,
+        block: [0; 32],
+        pos: 32,
+    };
+    let mut out = String::with_capacity(shape.len());
+    let mut vowel_next = false;
+    let mut in_run = false;
+    for c in shape.chars() {
+        if c.is_alphabetic() {
+            if !in_run {
+                vowel_next = st.below(2) == 1;
+                in_run = true;
+            }
+            let set = if vowel_next { VOWELS } else { CONSONANTS };
+            let l = *st.pick(set) as char;
+            vowel_next = !vowel_next;
+            out.push(if c.is_uppercase() {
+                l.to_ascii_uppercase()
             } else {
-                in_run = false;
-                if c.is_numeric() {
-                    out.push((b'0' + st.below(10) as u8) as char);
-                } else {
-                    out.push(c);
-                }
+                l
+            });
+        } else {
+            in_run = false;
+            if c.is_numeric() {
+                out.push((b'0' + st.below(10) as u8) as char);
+            } else {
+                out.push(c);
             }
         }
-        out
     }
+    out
 }
 
 /// Deterministic byte stream; see [`Pseudonymizer::stream`].
@@ -580,6 +614,38 @@ mod tests {
             for p in cs.windows(2) {
                 assert_ne!(is_v(p[0]), is_v(p[1]), "{out}");
             }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn seed_prefix_equals_whole_seed(
+            prefix in any::<Vec<u8>>(),
+            suffix in any::<Vec<u8>>(),
+            shape in "[a-zA-Z0-9 .%-]{0,12}",
+        ) {
+            let p = ps();
+            let mut seed = prefix.clone();
+            seed.extend_from_slice(&suffix);
+            prop_assert_eq!(
+                p.seed_prefix("prefix", &prefix).mimic(&suffix, &shape),
+                p.mimic("prefix", &seed, &shape)
+            );
+        }
+    }
+
+    #[test]
+    fn seed_prefix_covers_retries() {
+        // A one-digit shape repeats the original in one of ten cases: some of these retry.
+        let p = ps();
+        for i in 0u32..50 {
+            let pre = p.seed_prefix("retry", b"value");
+            let mut seed = b"value".to_vec();
+            seed.extend_from_slice(&i.to_be_bytes());
+            assert_eq!(
+                pre.mimic(&i.to_be_bytes(), "7"),
+                p.mimic("retry", &seed, "7")
+            );
         }
     }
 

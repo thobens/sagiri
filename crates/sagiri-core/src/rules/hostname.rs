@@ -229,21 +229,29 @@ fn is_alpha_label(label: &str) -> bool {
     label.len() >= 2 && label.bytes().all(|b| b.is_ascii_alphabetic())
 }
 
-/// Whether the (possibly shortened) chain `s` is reported as a hostname.
-fn accepted(s: &str, shortened: bool, followed_by_paren: bool) -> bool {
-    let lower = s.to_ascii_lowercase();
-    let last = last_label(&lower);
+/// Longest DNS name in bytes, without a trailing dot.
+const MAX_NAME_LEN: usize = 253;
+
+/// Whether the (possibly shortened) chain is reported as a hostname. `lower` is the
+/// chain in lower case, at most [`MAX_NAME_LEN`] bytes and without a trailing dot.
+fn accepted(lower: &str, shortened: bool, followed_by_paren: bool) -> bool {
+    let last = last_label(lower);
     is_alpha_label(last)
-        && lower.len() <= 253
         && if shortened {
-            has_public_suffix(&lower)
+            has_public_suffix(lower)
         } else {
-            has_known_suffix(&lower)
+            lower.contains('.') && (has_internal_suffix(lower) || has_public_suffix(lower))
         }
         && !in_list(AMBIGUOUS_TLDS, last)
-        && !in_list(NOT_HOSTNAMES, &lower)
-        && !is_reserved(&lower)
+        && !in_list(NOT_HOSTNAMES, lower)
+        && !is_reserved(lower)
         && (shortened || !followed_by_paren)
+}
+
+fn is_file_extension(label: &str) -> bool {
+    FILE_EXTENSIONS
+        .iter()
+        .any(|e| e.eq_ignore_ascii_case(label))
 }
 
 impl Rule for HostnameRule {
@@ -273,15 +281,20 @@ impl Rule for HostnameRule {
             let paren = after == Some('(');
             let mut cand = chain;
             let mut shortened = false;
+            // Lower-cased once, when the candidate is first short enough to be a name.
+            let mut lower: Option<String> = None;
             loop {
-                if accepted(cand, shortened, paren) {
-                    out.push(start..start + cand.len());
-                    break;
+                if cand.len() <= MAX_NAME_LEN {
+                    let l = lower.get_or_insert_with(|| cand.to_ascii_lowercase());
+                    if accepted(&l[..cand.len()], shortened, paren) {
+                        out.push(start..start + cand.len());
+                        break;
+                    }
                 }
                 let Some((head, last)) = cand.rsplit_once('.') else {
                     break;
                 };
-                if !head.contains('.') || !in_list(FILE_EXTENSIONS, &last.to_ascii_lowercase()) {
+                if !head.contains('.') || !is_file_extension(last) {
                     break;
                 }
                 cand = head;
