@@ -17,6 +17,7 @@ use serde::Deserialize;
 
 use crate::paths::{self, PathError};
 use crate::rule::Kind;
+use crate::rules::hostname::MAX_NAME_LEN;
 use crate::rules::ip::parse_v4_lenient;
 
 /// Errors loading or validating the config.
@@ -429,18 +430,20 @@ fn locate(table: &toml::de::DeTable<'_>, offset: usize) -> Option<(String, &'sta
 }
 
 /// True if `s` is labels of ASCII letters, digits, `-` and `_` joined by dots, with no
-/// empty label. The caller strips a trailing dot.
+/// empty label, and at most 253 bytes long (no longer DNS name exists). The caller strips
+/// a trailing dot.
 ///
 /// ASCII only: the hostname and email rules detect ASCII names only, and a non-ASCII host
 /// of a URL is better replaced than kept by a wildcard. [`Allowlist::new`] uses the same
 /// check for the domain of a wildcard entry, so that every wildcard it accepts can match.
 fn is_hostname(s: &str) -> bool {
-    s.split('.').all(|label| {
-        !label.is_empty()
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    })
+    s.len() <= MAX_NAME_LEN
+        && s.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
 }
 
 enum Entry {
@@ -839,6 +842,19 @@ phone = false
         ] {
             assert!(!wild.matches(not), "{not}");
         }
+    }
+
+    #[test]
+    fn wildcard_covers_dns_length_names_only() {
+        let wild = Allowlist::new(&["*.d".to_string()]).unwrap();
+        // 253 bytes, the longest DNS name; a trailing dot is not counted.
+        let max = format!("{}.d", "a".repeat(251));
+        assert_eq!(max.len(), 253);
+        assert!(wild.matches(&max));
+        assert!(wild.matches(&format!("{max}.")));
+        let over = format!("a{max}");
+        assert!(!wild.matches(&over));
+        assert!(!wild.matches(&format!("{over}.")));
     }
 
     #[test]

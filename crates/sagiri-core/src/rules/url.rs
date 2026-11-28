@@ -135,9 +135,6 @@ fn replace_userinfo(userinfo: &str, p: &Pseudonymizer) -> String {
     out
 }
 
-/// Longest DNS name in bytes, without a trailing dot.
-const MAX_HOSTNAME_LEN: usize = 253;
-
 /// A host longer than any DNS name is not mapped label by label: one `mimic` over the
 /// whole host, seeded by the lower-cased host.
 fn long_host(host: &str, ctx: &Context<'_>) -> String {
@@ -166,7 +163,7 @@ fn replace_host_port(hostport: &str, ctx: &Context<'_>) -> String {
     } else if host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         // Digits and dots that are not an IPv4 address (`1.2.3`): left as they are.
         host.to_string()
-    } else if host.strip_suffix('.').unwrap_or(host).len() > MAX_HOSTNAME_LEN {
+    } else if host.strip_suffix('.').unwrap_or(host).len() > hostname::MAX_NAME_LEN {
         long_host(host, ctx)
     } else {
         hostname::pseudonymize(host, ctx)

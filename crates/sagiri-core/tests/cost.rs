@@ -64,5 +64,9 @@ fn long_url_host_is_replaced() {
     assert_ne!(new_host, host);
     assert_eq!(new_host.len(), host.len());
     assert!(!out.contains('\n'));
-    assert_eq!(e.obfuscate(&format!("https://{host}/x?y=1")), out);
+    // One mimic over the whole host: the suffix is replaced as well.
+    assert!(!new_host.ends_with(".com"), "{new_host}");
+    // Seeded by the lower-cased host: another spelling gives the same host.
+    let upper = e.obfuscate(&format!("https://{}/x?y=1", host.to_uppercase()));
+    assert_eq!(upper.to_lowercase(), out);
 }

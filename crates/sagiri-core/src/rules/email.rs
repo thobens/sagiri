@@ -71,7 +71,7 @@ impl Rule for EmailRule {
             let domain = m.as_str();
             let end = at + 1 + domain.len();
             let last = domain.rsplit('.').next().unwrap_or(domain);
-            if domain.len() > 253
+            if domain.len() > hostname::MAX_NAME_LEN
                 || domain.split('.').any(|l| l.len() > 63)
                 || last.len() < 2
                 || !last.bytes().all(|b| b.is_ascii_alphabetic())

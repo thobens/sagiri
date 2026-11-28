@@ -636,17 +636,24 @@ mod tests {
 
     #[test]
     fn seed_prefix_covers_retries() {
-        // A one-digit shape repeats the original in one of ten cases: some of these retry.
+        // A one-digit shape repeats the original in one of ten cases, which retries.
         let p = ps();
+        let mut retried = 0;
         for i in 0u32..50 {
             let pre = p.seed_prefix("retry", b"value");
             let mut seed = b"value".to_vec();
             seed.extend_from_slice(&i.to_be_bytes());
+            let mut first = p.domain_mac("retry");
+            first.update(&seed);
+            if mimic_once(first, "7") == "7" {
+                retried += 1;
+            }
             assert_eq!(
                 pre.mimic(&i.to_be_bytes(), "7"),
                 p.mimic("retry", &seed, "7")
             );
         }
+        assert!(retried > 0);
     }
 
     #[test]

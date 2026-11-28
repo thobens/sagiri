@@ -55,6 +55,9 @@ const INTERNAL_SUFFIXES: &[&str] = &[
 const RESERVED_LAST_LABELS: &[&str] = &["example", "invalid", "localhost", "test"];
 const RESERVED_DOMAINS: &[&str] = &["example.com", "example.net", "example.org"];
 
+/// Longest DNS name in bytes, without a trailing dot.
+pub(crate) const MAX_NAME_LEN: usize = 253;
+
 const LABEL: &str = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?";
 
 static CHAIN: LazyLock<Regex> =
@@ -120,7 +123,12 @@ fn suffix_of(name: &str) -> &str {
 /// ```
 pub fn has_known_suffix(host: &str) -> bool {
     let lower = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
-    lower.contains('.') && (has_internal_suffix(&lower) || has_public_suffix(&lower))
+    has_known_suffix_lower(&lower)
+}
+
+/// [`has_known_suffix`] for a name that is already lower case and has no trailing dot.
+fn has_known_suffix_lower(lower: &str) -> bool {
+    lower.contains('.') && (has_internal_suffix(lower) || has_public_suffix(lower))
 }
 
 /// Maps a hostname to a fake one. The public suffix is kept, every other label is replaced
@@ -229,9 +237,6 @@ fn is_alpha_label(label: &str) -> bool {
     label.len() >= 2 && label.bytes().all(|b| b.is_ascii_alphabetic())
 }
 
-/// Longest DNS name in bytes, without a trailing dot.
-const MAX_NAME_LEN: usize = 253;
-
 /// Whether the (possibly shortened) chain is reported as a hostname. `lower` is the
 /// chain in lower case, at most [`MAX_NAME_LEN`] bytes and without a trailing dot.
 fn accepted(lower: &str, shortened: bool, followed_by_paren: bool) -> bool {
@@ -240,7 +245,7 @@ fn accepted(lower: &str, shortened: bool, followed_by_paren: bool) -> bool {
         && if shortened {
             has_public_suffix(lower)
         } else {
-            lower.contains('.') && (has_internal_suffix(lower) || has_public_suffix(lower))
+            has_known_suffix_lower(lower)
         }
         && !in_list(AMBIGUOUS_TLDS, last)
         && !in_list(NOT_HOSTNAMES, lower)
