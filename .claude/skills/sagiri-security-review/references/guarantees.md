@@ -270,9 +270,8 @@ project decides: it becomes a row of the budget, an accepted limit, or a ticket.
   program reacts to each change of owner; with a text that has a finding also if it reacts
   only to new text, since each round makes a new text (the replacement of the
   replacement). There is no guard against it, and no test beyond `x11_does_not_loop`,
-  which covers Sagiri's own write only. Whether to add a limit (for example, per
-  selection, a bound on rewrites of Sagiri's own output by other owners), and what to do
-  when it is reached without breaking G6, is not decided.
+  which covers Sagiri's own write only. Ticket 0072 bounds the rewrites of Sagiri's own
+  output by other owners, per selection, without leaving their rich formats in place.
 - **A write whose owner reads unchanged.** The owner after a write is read on a connection
   of its own, which the X server need not order after the write; if it still shows the
   owner from before the write, no owner is recorded and that write is matched by text

@@ -98,6 +98,7 @@ Read this file before starting any ticket. It holds everything the tickets share
 | [0069](0069-arboard-without-image-support.md) | Build arboard without image support | 0015 |
 | [0070](0070-ip-address-inside-hostname.md) | Replace an IP address inside a hostname as that address | 0071 |
 | [0071](0071-second-scheme-label.md) | A second scheme label next to sagiri/v1 | – |
+| [0072](0072-bound-rewrites-of-own-output.md) | Bound the rewrites of Sagiri's own output that other programs copy back | 0040 |
 
 Order of the MVP tickets: 0001 → 0002 → 0003 are strictly sequential. After 0003, the
 tickets 0004, 0008 and 0009 are independent of each other. After 0004, the tickets 0005 and
@@ -157,6 +158,8 @@ repository at commit `5feb6b7`
 - Several tickets touch the same file: `rules/url.rs` (0043, 0044, 0045, 0053, 0068),
   `rules/hostname.rs` (0043, 0049, 0052, 0068, 0070), `rules/ip.rs` (0045, 0046),
   `session/core.rs` and `clipboard.rs` (0040, 0041). They run one after another.
+- 0072 is a bug ticket found while running 0040. It touches `session/core.rs` and
+  `tests/session_x11.rs` and runs after 0041.
 - Expected trivial merge conflicts: the user-facing `README.md` and `guarantees.md`.
 
 This file already describes the state after all of these tickets (layout, pinned API, files,
