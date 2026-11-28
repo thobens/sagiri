@@ -431,9 +431,9 @@ fn locate(table: &toml::de::DeTable<'_>, offset: usize) -> Option<(String, &'sta
 /// True if `s` is labels of ASCII letters, digits, `-` and `_` joined by dots, with no
 /// empty label. The caller strips a trailing dot.
 ///
-/// ASCII only, unlike the check of a wildcard entry in [`Allowlist::new`]: the hostname
-/// and email rules detect ASCII names only, and a non-ASCII host of a URL is better
-/// replaced than kept by a wildcard.
+/// ASCII only: the hostname and email rules detect ASCII names only, and a non-ASCII host
+/// of a URL is better replaced than kept by a wildcard. [`Allowlist::new`] uses the same
+/// check for the domain of a wildcard entry, so that every wildcard it accepts can match.
 fn is_hostname(s: &str) -> bool {
     s.split('.').all(|label| {
         !label.is_empty()
@@ -513,7 +513,8 @@ impl Allowlist {
     ///
     /// - a network such as `192.0.2.0/24` or `2001:db8::/32`, covering every address in it;
     /// - a wildcard such as `*.example.com`, covering every name below `example.com` but
-    ///   not `example.com` itself;
+    ///   not `example.com` itself. The domain is labels of ASCII letters, digits, `-` and
+    ///   `_` joined by dots;
     /// - any other text, covering exactly that value, ignoring ASCII case. An entry that is
     ///   an IP address also covers other spellings of the same address.
     ///
@@ -552,13 +553,7 @@ impl Allowlist {
                 let (addr, bits) = parse_network(e).ok_or_else(|| bad("malformed network"))?;
                 out.push(Entry::Network(addr, bits));
             } else if let Some(domain) = e.strip_prefix("*.") {
-                let valid = !domain.is_empty()
-                    && !domain.starts_with('.')
-                    && !domain.ends_with('.')
-                    && domain
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
-                if !valid {
+                if !is_hostname(domain) {
                     return Err(bad("malformed wildcard"));
                 }
                 out.push(Entry::Subdomains(format!(
@@ -576,8 +571,8 @@ impl Allowlist {
     ///
     /// The comparison ignores ASCII case, a trailing dot of a hostname for wildcards, and
     /// the spelling of an IP address. A wildcard `*.d` covers every hostname that ends in
-    /// `.d`: a value with anything but labels of letters, digits, `-` and `_` joined by
-    /// dots is never covered by a wildcard. A network covers a value only if the whole
+    /// `.d`: a value with anything but labels of ASCII letters, digits, `-` and `_` joined
+    /// by dots is never covered by a wildcard. A network covers a value only if the whole
     /// value is an IP address.
     ///
     /// ```
@@ -866,11 +861,17 @@ phone = false
             "10.0.0.0/",
             "x/16",
             "*.a b",
+            "*.a..b",
+            "*.b\u{fc}cher.de",
         ] {
             let e = Allowlist::new(&["ok.example.com".to_string(), bad.to_string()])
                 .map(|_| ())
-                .unwrap_err();
-            assert!(e.to_string().contains("allow[1]"), "{bad:?}: {e}");
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("allow[1]"), "{bad:?}: {e}");
+            if bad.trim().len() > 2 {
+                assert!(!e.contains(&bad[2..]), "{bad:?}: {e}");
+            }
         }
         let e = load_str("allow = [\"*.\"]").unwrap_err().to_string();
         assert!(e.contains("allow[0]") && e.contains("config.toml"), "{e}");
