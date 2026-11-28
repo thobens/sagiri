@@ -39,6 +39,11 @@ fn worst_case_inputs_finish() {
         ("closing brackets", build("https://a.test/", ")", "")),
         ("escapes", build("http://localhost/?q=", "a%41", "")),
         ("url host labels", build("http://", "a.", "com/")),
+        ("urls between field separators", build("", "a://b;", "")),
+        (
+            "cut urls without a scheme after them",
+            build("a://b", ";://", ""),
+        ),
         ("file extensions", build("acme-corp.com", ".log", "")),
     ];
     for (name, text) in cases {

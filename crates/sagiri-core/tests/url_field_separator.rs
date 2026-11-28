@@ -27,10 +27,15 @@ fn values_after_a_url_field_are_replaced() {
     let host = url_host(&bare);
     assert_ne!(host, "www.acme-corp.com");
 
+    // `+44 20 7946 0958` is in the range Ofcom keeps for drama: no real subscriber.
     let cases = [
         (
-            "Acme AG,https://www.acme-corp.com,+41 44 668 18 00,info@acme-corp.com",
-            "+41 44 668 18 00",
+            "Acme AG,https://www.acme-corp.com,+44 20 7946 0958,info@acme-corp.com",
+            "+44 20 7946 0958",
+        ),
+        (
+            "https://deploy:a,b@build.acme-corp.com,4111111111111111",
+            "4111111111111111",
         ),
         (
             "https://www.acme-corp.com,4111111111111111",
@@ -43,8 +48,33 @@ fn values_after_a_url_field_are_replaced() {
     ];
     for (text, value) in cases {
         let out = e.obfuscate(text);
-        assert!(!out.contains("www.acme-corp.com"), "{text}");
+        assert!(!out.contains("acme-corp.com"), "{text}");
         assert!(!out.contains(value), "{text}");
-        assert_eq!(url_host(&out), host, "{text}");
+        if text.contains("www.") {
+            assert_eq!(url_host(&out), host, "{text}");
+        }
     }
+}
+
+#[test]
+fn url_in_the_next_field_is_replaced() {
+    let e = test_engine();
+    let cases = [
+        (
+            "https://www.acme-corp.com;https://git.acme-corp.com/reset?token=s3cretvalue",
+            "s3cretvalue",
+        ),
+        (
+            "https://www.acme-corp.com|http://192.0.2.40:8080/x?id=12345",
+            "12345",
+        ),
+    ];
+    for (text, value) in cases {
+        let out = e.obfuscate(text);
+        assert!(!out.contains("acme-corp.com"), "{text}");
+        assert!(!out.contains(value), "{text}");
+        assert_eq!(e.analyze(text).len(), 2, "{text}");
+    }
+    let out = e.obfuscate(cases[1].0);
+    assert!(!out.contains("192.0.2.40"), "{}", cases[1].0);
 }

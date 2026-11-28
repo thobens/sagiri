@@ -287,6 +287,14 @@ project decides: it becomes a row of the budget, an accepted limit, or a ticket.
 - **A config file that group or others can read** is used without a message, although it
   holds the terms. Refusing it like the key file would break dotfiles set-ups; a warning
   is the proposal of ticket 0056.
+- **A field separator before an `@` in a URL's authority.** A URL's host ends before the
+  first `,`, `;` or `|` (ticket 0044), but everything before the last `@` of the
+  authority counts as userinfo, because a password may hold these characters. In
+  `https://www.acme-corp.com,info@acme-corp.com` the URL therefore takes in the next field:
+  `www.acme-corp.com,info` is replaced as userinfo and `acme-corp.com` as the host. Nothing
+  stays in the clear, but `www.acme-corp.com` and the address `info@acme-corp.com` do not
+  get the replacements they get on their own (the domain does). Whether this becomes an accepted limit that the README states (ticket
+  0048 states the limits of a URL field) is not decided.
 - **A6 and core dumps.** The adversary table lists a core dump among the diagnostics; the
   accepted limits call a core dump of pasted text hardening for an out-of-scope
   adversary. Ticket 0062 (`LimitCORE=0` in the unit) covers session mode either way.

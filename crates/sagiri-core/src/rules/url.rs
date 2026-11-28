@@ -12,6 +12,10 @@ use crate::rules::hostname;
 static URL_CANDIDATE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"[A-Za-z][A-Za-z0-9+.\-]*://[^\s<>"`]+"#).expect("regex"));
 
+/// The scheme and `://` that start a URL candidate.
+static SCHEME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[A-Za-z][A-Za-z0-9+.\-]*://").expect("regex"));
+
 /// Detects and replaces URLs with a `scheme://` prefix.
 pub struct UrlRule;
 
@@ -66,6 +70,23 @@ fn host_is_empty(authority: &str) -> bool {
         .is_empty()
 }
 
+/// Reports the URL that starts at `start` and runs at most to the end of `span`.
+/// Returns the position of the field separator it was cut at, if it was.
+fn detect_one(span: &str, start: usize, out: &mut Vec<Range<usize>>) -> Option<usize> {
+    let url = &span[start..];
+    let sep = url.find("://")?;
+    let (url, cut) = cut_at_field_separator(url, sep + 3);
+    let len = trimmed_len(url);
+    let after_word = span[..start]
+        .chars()
+        .next_back()
+        .is_some_and(char::is_alphanumeric);
+    if !after_word && len > sep + 3 && !(cut && host_is_empty(&url[sep + 3..len])) {
+        out.push(start..start + len);
+    }
+    cut.then_some(start + url.len())
+}
+
 impl Rule for UrlRule {
     fn kind(&self) -> Kind {
         Kind::Url
@@ -74,24 +95,17 @@ impl Rule for UrlRule {
     fn detect(&self, text: &str) -> Vec<Range<usize>> {
         let mut out = Vec::new();
         for m in URL_CANDIDATE.find_iter(text) {
-            let start = m.start();
-            if text[..start]
-                .chars()
-                .next_back()
-                .is_some_and(char::is_alphanumeric)
-            {
-                continue;
+            // A URL cut at a field separator leaves the rest of the candidate to the next
+            // URL in it. The next URL's `://` lies after the cut authority, so every
+            // authority is scanned once and the scan stays linear in the candidate.
+            let span = &text[..m.end()];
+            let mut start = m.start();
+            while let Some(cut) = detect_one(span, start, &mut out) {
+                match SCHEME.find_at(span, cut) {
+                    Some(s) if s.end() < span.len() => start = s.start(),
+                    _ => break,
+                }
             }
-            let url = m.as_str();
-            let Some(sep) = url.find("://") else {
-                continue;
-            };
-            let (url, cut) = cut_at_field_separator(url, sep + 3);
-            let len = trimmed_len(url);
-            if len <= sep + 3 || (cut && host_is_empty(&url[sep + 3..len])) {
-                continue;
-            }
-            out.push(start..start + len);
         }
         out
     }
@@ -322,6 +336,37 @@ mod tests {
         let text = "https://deploy:a,b;c@build.acme-corp.com/x";
         assert_eq!(found(text), vec![text]);
         assert_eq!(UrlRule.detect(text), vec![0..text.len()]);
+    }
+
+    #[test]
+    fn separator_in_password_and_host() {
+        let text = "https://deploy:a,b@build.acme-corp.com,4111111111111111";
+        assert_eq!(found(text), vec!["https://deploy:a,b@build.acme-corp.com"]);
+    }
+
+    #[test]
+    fn url_after_a_field_separator_is_found() {
+        let text = "https://www.acme-corp.com;https://git.acme-corp.com/x?token=abc";
+        assert_eq!(
+            found(text),
+            vec![
+                "https://www.acme-corp.com",
+                "https://git.acme-corp.com/x?token=abc"
+            ]
+        );
+        assert_eq!(
+            found("a://b,c://d|e://f;g"),
+            vec!["a://b", "c://d", "e://f"]
+        );
+        // A cut candidate after a letter is skipped, the next URL in it is still found.
+        assert_eq!(
+            found("éhttps://acme-corp.com,https://git.acme-corp.com"),
+            vec!["https://git.acme-corp.com"]
+        );
+        let out = engine().obfuscate(text);
+        let token = out.split_once("?token=").unwrap().1;
+        assert_eq!(token.len(), 3);
+        assert_ne!(token, "abc");
     }
 
     #[test]
