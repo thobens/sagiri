@@ -102,7 +102,7 @@ fn has_internal_suffix(name: &str) -> bool {
 }
 
 /// True if the public suffix list knows the suffix of `name` (lower case).
-fn has_public_suffix(name: &str) -> bool {
+pub(crate) fn has_public_suffix(name: &str) -> bool {
     psl::suffix(name.as_bytes()).is_some_and(|s| s.is_known())
 }
 
@@ -272,6 +272,57 @@ fn is_file_extension(label: &str) -> bool {
         .any(|e| e.eq_ignore_ascii_case(label))
 }
 
+/// True if `label`, taken as a name of its own, is a suffix of any kind: an entry of the
+/// public suffix list or an internal suffix.
+fn is_suffix_label(label: &str) -> bool {
+    let lower = label.to_ascii_lowercase();
+    INTERNAL_SUFFIXES.contains(&lower.as_str()) || has_public_suffix(&lower)
+}
+
+/// Shortens a chain of labels from its end until `accept` takes it, and returns the
+/// length of the accepted prefix of `chain`. `accept` gets the candidate and whether it
+/// is shorter than `chain`; the candidates get shorter with each call.
+///
+/// Steps, tried on each candidate in turn:
+///
+/// - A last label with a `-` whose part before the first `-` is a public suffix label
+///   (`com-0001`) is cut there. That cut candidate is the last one tried.
+/// - A last label that is a file extension (`log`) or a number (`1`) is dropped.
+/// - Once per chain, a last label that is no suffix of any kind (`access`, `csv`) is
+///   dropped.
+///
+/// A label is dropped only while at least two labels stay.
+pub(crate) fn shorten(chain: &str, mut accept: impl FnMut(&str, bool) -> bool) -> Option<usize> {
+    let mut cand = chain;
+    let mut shortened = false;
+    let mut word_dropped = false;
+    loop {
+        if accept(cand, shortened) {
+            return Some(cand.len());
+        }
+        let (head, last) = cand.rsplit_once('.')?;
+        if let Some((left, _)) = last.split_once('-')
+            && !left.is_empty()
+            && has_public_suffix(&left.to_ascii_lowercase())
+        {
+            let cut = &cand[..head.len() + 1 + left.len()];
+            return accept(cut, true).then_some(cut.len());
+        }
+        if !head.contains('.') {
+            return None;
+        }
+        if is_file_extension(last) || last.bytes().all(|b| b.is_ascii_digit()) {
+            // Always droppable.
+        } else if !word_dropped && !is_suffix_label(last) {
+            word_dropped = true;
+        } else {
+            return None;
+        }
+        cand = head;
+        shortened = true;
+    }
+}
+
 impl Rule for HostnameRule {
     fn kind(&self) -> Kind {
         Kind::Hostname
@@ -297,26 +348,17 @@ impl Rule for HostnameRule {
                 continue;
             }
             let paren = after == Some('(');
-            let mut cand = chain;
-            let mut shortened = false;
             // Lower-cased once, when the candidate is first short enough to be a name.
             let mut lower: Option<String> = None;
-            loop {
-                if cand.len() <= MAX_NAME_LEN {
-                    let l = lower.get_or_insert_with(|| cand.to_ascii_lowercase());
-                    if accepted(&l[..cand.len()], shortened, paren) {
-                        out.push(start..start + cand.len());
-                        break;
-                    }
+            let len = shorten(chain, |cand, shortened| {
+                if cand.len() > MAX_NAME_LEN {
+                    return false;
                 }
-                let Some((head, last)) = cand.rsplit_once('.') else {
-                    break;
-                };
-                if !head.contains('.') || !is_file_extension(last) {
-                    break;
-                }
-                cand = head;
-                shortened = true;
+                let l = lower.get_or_insert_with(|| cand.to_ascii_lowercase());
+                accepted(&l[..cand.len()], shortened, paren)
+            });
+            if let Some(len) = len {
+                out.push(start..start + len);
             }
         }
         out
@@ -521,6 +563,53 @@ mod tests {
         for (text, want) in cases {
             assert_eq!(found(text), vec![want], "{text}");
         }
+    }
+
+    #[test]
+    fn file_name_tails_are_cut() {
+        for text in [
+            "/etc/letsencrypt/live/build.acme-corp.com-0001/fullchain.pem",
+            "/var/log/nginx/build.acme-corp.com-access.log",
+            "/var/log/nginx/build.acme-corp.com.access.log",
+            "build.acme-corp.com.log.1",
+            "build.acme-corp.com.csv",
+        ] {
+            let ranges = HostnameRule.detect(text);
+            assert_eq!(ranges.len(), 1, "{text}");
+            assert_eq!(&text[ranges[0].clone()], "build.acme-corp.com", "{text}");
+        }
+    }
+
+    #[test]
+    fn file_names_stay_untouched() {
+        for text in [
+            "Makefile.am.in",
+            "jquery.min.js",
+            "README.md.bak",
+            "archive.tar.gz.1",
+            "config.local.yaml.orig",
+            "settings.local.json",
+            "main.rs.orig",
+            "notes.txt.1",
+        ] {
+            assert!(found(text).is_empty(), "{text}: {:?}", found(text));
+        }
+    }
+
+    #[test]
+    fn host_before_a_file_tail_maps_like_the_bare_name() {
+        let b: [u8; 32] = std::array::from_fn(|i| i as u8);
+        let e = Engine::new(
+            Pseudonymizer::new(&Key::from_bytes(b)),
+            crate::rules::default_rules(),
+        );
+        assert_eq!(
+            e.obfuscate("/etc/letsencrypt/live/build.acme-corp.com-0001/fullchain.pem"),
+            format!(
+                "/etc/letsencrypt/live/{}-0001/fullchain.pem",
+                map("build.acme-corp.com")
+            )
+        );
     }
 
     #[test]

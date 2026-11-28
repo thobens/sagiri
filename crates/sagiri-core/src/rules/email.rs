@@ -165,6 +165,21 @@ fn separators(text: &str) -> impl Iterator<Item = (usize, &'static str)> + '_ {
     })
 }
 
+/// Whether `domain`, the domain of an address or a shortened form of it, is reported.
+/// A `shortened` domain needs a public suffix.
+fn is_domain(domain: &str, shortened: bool) -> bool {
+    let last = domain.rsplit('.').next().unwrap_or(domain);
+    domain.len() <= hostname::MAX_NAME_LEN
+        && domain.split('.').all(|l| l.len() <= 63)
+        && last.len() >= 2
+        && last.bytes().all(|b| b.is_ascii_alphabetic())
+        && if shortened {
+            hostname::has_public_suffix(&domain.to_ascii_lowercase())
+        } else {
+            hostname::has_known_suffix(domain)
+        }
+}
+
 /// Detects and replaces email addresses.
 ///
 /// The separator is `@` or its percent escape `%40`. The replacement keeps the separator
@@ -211,21 +226,17 @@ impl Rule for EmailRule {
                     continue;
                 }
             }
-            let last = domain.rsplit('.').next().unwrap_or(domain);
-            if domain.len() > hostname::MAX_NAME_LEN
-                || domain.split('.').any(|l| l.len() > 63)
-                || last.len() < 2
-                || !last.bytes().all(|b| b.is_ascii_alphabetic())
-                || !hostname::has_known_suffix(domain)
-            {
-                continue;
-            }
             let mut after = text[end..].chars();
             match after.next() {
                 Some(c) if c.is_alphanumeric() || c == '_' || c == '-' => continue,
                 Some('.') if after.next().is_some_and(char::is_alphanumeric) => continue,
                 _ => {}
             }
+            // A file-name tail after the domain (`.csv`, `-old`) is not part of it.
+            let Some(len) = hostname::shorten(domain, is_domain) else {
+                continue;
+            };
+            let end = at + sep.len() + len;
             out.push(start..end);
             last_end = end;
         }
@@ -313,7 +324,6 @@ mod tests {
             "user@localhost",
             "john.@acme.com",
             "john@acme.com_x",
-            "john@acme.com-x",
             "john@acme.comx1",
             "user@[10.0.0.1]",
             "éjohn@acme.com",
@@ -326,6 +336,21 @@ mod tests {
         assert!(found(&long).is_empty());
         let ok = format!("{}@acme.com", "a".repeat(64));
         assert_eq!(found(&ok).len(), 1);
+    }
+
+    #[test]
+    fn address_before_a_file_tail_is_detected() {
+        for text in ["jane.doe@acme-corp.com.csv", "jane.doe@acme-corp.com-old"] {
+            assert_eq!(found(text), ["jane.doe@acme-corp.com"], "{text}");
+        }
+        assert_eq!(found("john@acme.com-x"), ["john@acme.com"]);
+        assert_eq!(
+            found("jane%40acme-corp.com.log.1"),
+            ["jane%40acme-corp.com"]
+        );
+        for text in ["jane@printer.local.csv", "jane@acme-corp.com_old"] {
+            assert!(found(text).is_empty(), "{text}: {:?}", found(text));
+        }
     }
 
     #[test]

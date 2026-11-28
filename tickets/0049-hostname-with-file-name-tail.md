@@ -1,7 +1,7 @@
 ---
 id: "0049"
 title: Detect a hostname or email address that is followed by a file-name tail
-status: todo
+status: done
 depends_on: ["0006", "0007"]
 ---
 
