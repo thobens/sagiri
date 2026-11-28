@@ -266,7 +266,8 @@ pub fn pseudonymize_v6(addr: Ipv6Addr, p: &Pseudonymizer) -> Ipv6Addr {
 /// option (`-h10.0.0.1`) are a boundary before an address as well. A port tail, a `.` and
 /// a number of at most 65535 as tcpdump and BSD `netstat` print it, is a boundary after
 /// it: `192.0.2.10.443 >` reports `192.0.2.10` and keeps `.443`. A further `.` and digit
-/// after the tail reject it, so `1.2.3.4.5.6` reports nothing.
+/// after the tail reject it, so `1.2.3.4.5.6` reports nothing; a `.` that ends a sentence
+/// does not.
 pub struct Ipv4Rule;
 
 impl Rule for Ipv4Rule {
@@ -386,8 +387,9 @@ fn v4_at(text: &str, start: usize, end: usize, escaped: bool) -> Option<Ipv4Addr
 ///
 /// The escapes `\n`, `\t` and `\r` before an address are a boundary. A run that does not
 /// parse is tried without one trailing `:` (`from 2001:db8::17: icmp_seq=1`), without a
-/// port tail of a `.` and one to five digits (`2001:db8::17.443`), and, when it starts with
-/// a single `:` directly after a letter, without that colon (`IP Address:2001:db8::17`).
+/// port tail of a `.` and one to five digits (`2001:db8::17.443`), and, when it starts
+/// after a letter with letters and a single `:`, after that colon (`IP Address:2001:db8::17`,
+/// `Remote:2001:db8::1`).
 /// The colon, the port and the label are kept.
 pub struct Ipv6Rule;
 
