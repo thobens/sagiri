@@ -529,6 +529,23 @@ mod tests {
     }
 
     #[test]
+    fn long_host_and_allow_entries() {
+        let host = format!("{}com", "ab.".repeat(99));
+        assert!(host.len() > 253);
+        let text = format!("https://{host}/x");
+        let with = |entry: &str| {
+            let allow = crate::config::Allowlist::new(&[entry.to_string()]).unwrap();
+            engine().with_allowlist(allow)
+        };
+        // An exact entry keeps the host, in any case.
+        assert_eq!(with(&host.to_uppercase()).obfuscate(&text), text);
+        // A wildcard covers only names of at most 253 bytes.
+        let out = with("*.com").obfuscate(&text);
+        assert_ne!(out, text);
+        assert_eq!(out, engine().obfuscate(&text));
+    }
+
+    #[test]
     fn line_count_is_preserved() {
         let text = "a https://git.acme.com/x\nb https://acme.com/?q=1\n";
         assert_eq!(engine().obfuscate(text).lines().count(), 2);

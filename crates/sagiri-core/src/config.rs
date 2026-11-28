@@ -429,13 +429,17 @@ fn locate(table: &toml::de::DeTable<'_>, offset: usize) -> Option<(String, &'sta
     None
 }
 
+/// Longest domain of a wildcard entry: a name below it is at most 253 bytes.
+const MAX_WILDCARD_DOMAIN_LEN: usize = MAX_NAME_LEN - 2;
+
 /// True if `s` is labels of ASCII letters, digits, `-` and `_` joined by dots, with no
 /// empty label, and at most 253 bytes long (no longer DNS name exists). The caller strips
 /// a trailing dot.
 ///
 /// ASCII only: the hostname and email rules detect ASCII names only, and a non-ASCII host
 /// of a URL is better replaced than kept by a wildcard. [`Allowlist::new`] uses the same
-/// check for the domain of a wildcard entry, so that every wildcard it accepts can match.
+/// check for the domain of a wildcard entry and requires room for one more label, so that
+/// every wildcard it accepts can match.
 fn is_hostname(s: &str) -> bool {
     s.len() <= MAX_NAME_LEN
         && s.split('.').all(|label| {
@@ -517,14 +521,15 @@ impl Allowlist {
     /// - a network such as `192.0.2.0/24` or `2001:db8::/32`, covering every address in it;
     /// - a wildcard such as `*.example.com`, covering every name below `example.com` but
     ///   not `example.com` itself. The domain is labels of ASCII letters, digits, `-` and
-    ///   `_` joined by dots;
+    ///   `_` joined by dots, at most 251 bytes;
     /// - any other text, covering exactly that value, ignoring ASCII case. An entry that is
     ///   an IP address also covers other spellings of the same address.
     ///
     /// # Errors
     ///
     /// [`ConfigError::Invalid`] with key `allow[index]` and no path, for an entry that is
-    /// empty, contains a line break, or is a malformed network or wildcard.
+    /// empty, contains a line break, is a malformed network or wildcard, or is a wildcard
+    /// whose domain is longer than 251 bytes (no name below it fits in 253).
     ///
     /// ```
     /// use sagiri_core::config::Allowlist;
@@ -559,6 +564,10 @@ impl Allowlist {
                 if !is_hostname(domain) {
                     return Err(bad("malformed wildcard"));
                 }
+                // A name below the domain has at least one label and a dot more.
+                if domain.len() > MAX_WILDCARD_DOMAIN_LEN {
+                    return Err(bad("wildcard domain too long"));
+                }
                 out.push(Entry::Subdomains(format!(
                     ".{}",
                     domain.to_ascii_lowercase()
@@ -573,9 +582,10 @@ impl Allowlist {
     /// True if the whole `value` is covered by an entry.
     ///
     /// The comparison ignores ASCII case, a trailing dot of a hostname for wildcards, and
-    /// the spelling of an IP address. A wildcard `*.d` covers every hostname that ends in
-    /// `.d`: a value with anything but labels of ASCII letters, digits, `-` and `_` joined
-    /// by dots is never covered by a wildcard. A network covers a value only if the whole
+    /// the spelling of an IP address. A wildcard `*.d` covers every hostname of at most
+    /// 253 bytes (a trailing dot not counted) that ends in `.d`: a longer value, or one
+    /// with anything but labels of ASCII letters, digits, `-` and `_` joined by dots, is
+    /// never covered by a wildcard. A network covers a value only if the whole
     /// value is an IP address.
     ///
     /// ```
@@ -863,6 +873,20 @@ phone = false
         assert!(net.matches("10.20.3.4"));
         for not in ["http://10.20.3.4/", "10.20.3.4:80", "user@10.20.3.4"] {
             assert!(!net.matches(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn wildcard_domain_leaves_room_for_a_label() {
+        assert!(Allowlist::new(&[format!("*.{}", "d".repeat(251))]).is_ok());
+        for len in [252, 253, 254, 400] {
+            let domain = "d".repeat(len);
+            let e = Allowlist::new(&["ok.example.com".to_string(), format!("*.{domain}")])
+                .map(|_| ())
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("allow[1]"), "{len}: {e}");
+            assert!(!e.contains("ddd"), "{len}: {e}");
         }
     }
 
