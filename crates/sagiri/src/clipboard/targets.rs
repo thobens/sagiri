@@ -40,10 +40,14 @@ const PROPERTY: &[u8] = b"SAGIRI_TARGETS";
 /// that does not answer `TARGETS` at all.
 const TIMEOUT: Duration = Duration::from_secs(1);
 
-/// What the owner of `selection` offers. `Offer::Unknown` whenever the query fails, the
-/// selection has no owner or the owner does not answer. `Owned::NotKnown` unless arboard
-/// is certain to use X11, that is unless `WAYLAND_DISPLAY` is unset (arboard tries Wayland
-/// whenever it is set, even when empty), and where the owner cannot be asked for.
+/// What the owner of `selection` offers. `Offer::Text` or `Offer::NoText` if the owner
+/// lists its targets. Otherwise `Offer::Unknown` with:
+///
+/// - `Owned::NotKnown` if `WAYLAND_DISPLAY` is set, since arboard then tries Wayland (even
+///   when it is empty), and if the connection, an atom lookup or the owner request fails;
+/// - `Owned::No` if the selection has no owner;
+/// - `Owned::Yes` if it has an owner that refuses `TARGETS`, does not answer in time, or
+///   answers in a way that is not understood.
 pub fn offer(selection: Selection) -> Offer {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         return Offer::Unknown(Owned::NotKnown);

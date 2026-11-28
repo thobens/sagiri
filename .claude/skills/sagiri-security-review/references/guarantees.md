@@ -140,7 +140,10 @@ Adversaries: A1 (benefits from every miss), A4 (provokes misses).
   selection is cleared and the user is told. If clearing fails too, the user is told that
   the original is still there.
 - A text read that fails or times out counts as "cannot be replaced". Only a selection
-  whose owner offers no text target is left alone.
+  whose owner offers no text target is left alone. One exception: where it cannot be told
+  whether the selection has an owner (the X connection, an atom lookup or the owner
+  request fails, or `WAYLAND_DISPLAY` is set), a text read that finds no text counts as
+  "no text" and the selection is left alone.
 - A selection that another program owns is never taken for Sagiri's own output, whatever
   its text is. Otherwise the rich formats of that program survive.
 - A panic, a hang or a crash on crafted input must not turn into "the original was

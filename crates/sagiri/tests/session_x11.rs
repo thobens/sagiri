@@ -539,6 +539,41 @@ fn clipboard_owner() -> Option<u32> {
     (owner != x11rb::NONE).then_some(owner)
 }
 
+/// Leaves the clipboard without an owner.
+fn disown_clipboard() {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::ConnectionExt as _;
+
+    require_x11_test();
+    let (conn, _) = x11rb::connect(None).expect("cannot connect to the X server");
+    let clipboard = conn
+        .intern_atom(false, b"CLIPBOARD")
+        .unwrap()
+        .reply()
+        .unwrap()
+        .atom;
+    conn.set_selection_owner(x11rb::NONE, clipboard, x11rb::CURRENT_TIME)
+        .unwrap();
+    conn.flush().unwrap();
+    wait_for("the clipboard to have no owner", || {
+        clipboard_owner().is_none().then_some(())
+    });
+}
+
+/// An empty clipboard, as at login, holds no text: starting a session on it clears
+/// nothing and shows no notice.
+#[test]
+#[ignore = "needs an X server; run scripts/x11-test.sh"]
+fn x11_start_on_unowned_clipboard_is_quiet() {
+    disown_clipboard();
+    let session = Session::start("");
+    assert_eq!(session.send("start"), "active");
+    thread::sleep(QUIET);
+    let log = std::fs::read_to_string(session.log()).unwrap();
+    assert_eq!(log.trim(), "sagiri-session: session started", "{log}");
+    assert_eq!(clipboard_owner(), None, "the session wrote the clipboard");
+}
+
 /// An owner that lists text and never delivers it: the read times out, and the session
 /// clears the clipboard and says so instead of leaving the selection alone.
 #[test]
