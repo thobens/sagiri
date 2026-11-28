@@ -67,9 +67,12 @@ impl<'a> Scan<'a> {
         }
     }
 
-    /// Moves to `end`. Moving back starts over from the start of the text, which is
-    /// correct but not linear; [`EmailRule::detect`] only moves forward.
+    /// Moves to `end`, which must not be before the current offset: separators come in
+    /// text order, and so do the run ends after them, so [`EmailRule::detect`] only moves
+    /// forward. Should a caller move back anyway, a release build starts over from the
+    /// start of the text, which is correct but not linear.
     fn advance_to(&mut self, end: usize) {
+        debug_assert!(end >= self.pos, "Scan moves forward only");
         if end < self.pos {
             (self.pos, self.run_start, self.dots_end, self.escape) = (0, 0, None, None);
         }

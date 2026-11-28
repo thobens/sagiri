@@ -35,28 +35,51 @@ fn build(head: &str, piece: &str, tail: &str) -> String {
 #[test]
 fn worst_case_inputs_finish() {
     let e = test_engine();
+    // Each case with the text and, where a check fits, a piece of the text that is
+    // replaced: the case still takes the path whose cost it measures.
     let cases = [
-        ("closing brackets", build("https://a.test/", ")", "")),
-        ("escapes", build("http://localhost/?q=", "a%41", "")),
-        ("url host labels", build("http://", "a.", "com/")),
-        ("urls between field separators", build("", "a://b;", "")),
+        ("closing brackets", build("https://a.test/", ")", ""), None),
+        (
+            "escapes",
+            build("http://localhost/?q=", "a%41", ""),
+            Some("a%41a%41"),
+        ),
+        (
+            "url host labels",
+            build("http://", "a.", "com/"),
+            Some("http://a.a."),
+        ),
+        (
+            "urls between field separators",
+            build("", "a://b;", ""),
+            None,
+        ),
         (
             "cut urls without a scheme after them",
             build("a://b", ";://", ""),
+            None,
         ),
-        ("file extensions", build("acme-corp.com", ".log", "")),
-        ("encoded email separators", build("", "a%40", "")),
+        (
+            "file extensions",
+            build("acme-corp.com", ".log", ""),
+            Some("acme-corp.com"),
+        ),
+        ("encoded email separators", build("", "a%40", ""), None),
         (
             "encoded email list",
             build("?to=", "jane.doe%40acme-corp.com%2C", "x"),
+            Some("jane.doe%40"),
         ),
     ];
-    for (name, text) in cases {
+    for (name, text, replaced) in cases {
         let t = Instant::now();
         let out = e.obfuscate(&text);
         let took = t.elapsed();
         assert!(took < LIMIT, "{name}: {took:?}");
         assert_eq!(out.len(), text.len(), "{name}");
+        if let Some(piece) = replaced {
+            assert!(!out.contains(piece), "{name}: {piece} is kept");
+        }
     }
 }
 
