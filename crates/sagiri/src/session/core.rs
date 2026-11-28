@@ -11,7 +11,7 @@ use sagiri_core::config::PrimaryMode;
 use sagiri_core::engine::Engine;
 
 use super::notify::{Notice, Notifier};
-use crate::clipboard::{Content, Selection, SelectionClipboard};
+use crate::clipboard::{Content, Owner, Selection, SelectionClipboard};
 
 /// A request from the control socket.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,7 +46,9 @@ pub enum Outcome {
     Inactive,
     /// The text was obfuscated and written back.
     Replaced,
-    /// The text is what this session last wrote to the selection.
+    /// The text is what this session last wrote to the selection, and the selection is
+    /// still held by the owner it had right after that write. Where the owner cannot be
+    /// determined, the text alone decides.
     Own,
     /// Files or other content without text; nothing was written.
     Skipped,
@@ -62,16 +64,23 @@ pub enum Exit {
     BackendLost,
 }
 
-/// The last text this session wrote to each selection. It is Sagiri's own output, never
-/// an original, and lives in memory only.
+/// The last write of this session to one selection.
+struct Written {
+    /// Sagiri's own output, never an original. It lives in memory only.
+    text: String,
+    /// Who owned the selection right after the write; `None` if that was not known.
+    owner: Option<Owner>,
+}
+
+/// The last write of this session to each selection.
 #[derive(Default)]
 struct LastWritten {
-    clipboard: Option<String>,
-    primary: Option<String>,
+    clipboard: Option<Written>,
+    primary: Option<Written>,
 }
 
 impl LastWritten {
-    fn slot(&mut self, selection: Selection) -> &mut Option<String> {
+    fn slot(&mut self, selection: Selection) -> &mut Option<Written> {
         match selection {
             Selection::Clipboard => &mut self.clipboard,
             Selection::Primary => &mut self.primary,
@@ -147,25 +156,53 @@ impl Session {
             Ok(Content::Files | Content::Other) => return Outcome::Skipped,
             Err(_) => return self.fail(selection),
         };
-        if self.last_written.slot(selection).as_deref() == Some(text.as_str()) {
+        if self.is_own(selection, &text) {
             return Outcome::Own;
         }
         let out = self.engine.obfuscate(&text);
         if self.clipboard.write_text(selection, &out).is_err() {
             return self.fail(selection);
         }
+        // The owner is read right after the write, before anything else happens.
+        self.remember(selection, out.clone());
         if selection == Selection::Clipboard && self.primary == PrimaryMode::Mirror {
             self.mirror(&out);
         }
-        *self.last_written.slot(selection) = Some(out);
         Outcome::Replaced
+    }
+
+    /// Whether `text` in `selection` is this session's last write there: the same text,
+    /// and the owner that held the selection right after the write still holds it. Another
+    /// program that copies the same text is a new owner, and its other formats, such as
+    /// `text/html`, must not survive. Where either owner is unknown, the text decides:
+    /// writing again would cause a change of its own, and so on without end.
+    fn is_own(&mut self, selection: Selection, text: &str) -> bool {
+        let Some(written) = self.last_written.slot(selection) else {
+            return false;
+        };
+        if written.text != text {
+            return false;
+        }
+        let Some(after_write) = written.owner else {
+            return true;
+        };
+        match self.clipboard.owner(selection) {
+            Some(now) => now == after_write,
+            None => true,
+        }
+    }
+
+    /// Records a successful write of `out` to `selection`, with the owner it left.
+    fn remember(&mut self, selection: Selection, out: String) {
+        let owner = self.clipboard.owner(selection);
+        *self.last_written.slot(selection) = Some(Written { text: out, owner });
     }
 
     /// Writes the clipboard's new text to PRIMARY too. A failure is reported but does not
     /// undo the clipboard replacement, which is already correct.
     fn mirror(&mut self, out: &str) {
         if self.clipboard.write_text(Selection::Primary, out).is_ok() {
-            self.last_written.primary = Some(out.to_string());
+            self.remember(Selection::Primary, out.to_string());
         } else {
             self.notifier.notify(Notice::PrimaryNotUpdated);
         }
@@ -346,15 +383,69 @@ mod tests {
         assert_eq!(sel.get(Clip), text(&obfuscated(SAMPLE)));
     }
 
+    /// Another program that copies Sagiri's output is a new owner, whose other formats
+    /// must not survive: the text is replaced again.
     #[test]
-    fn recopied_output_is_not_reprocessed() {
+    fn recopied_output_is_replaced_again() {
         let (mut s, sel, _) = active();
+        let out = obfuscated(SAMPLE);
         sel.set(Clip, text(SAMPLE));
         assert_eq!(s.on_change(Clip), Outcome::Replaced);
         sel.set(Clip, text("something else"));
-        sel.set(Clip, text(&obfuscated(SAMPLE)));
+        sel.set(Clip, text(&out));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        assert_eq!(sel.writes(Clip), 2);
+        assert_eq!(sel.get(Clip), text(&obfuscated(&out)));
+        // The second write is own again.
+        assert_eq!(s.on_change(Clip), Outcome::Own);
+        assert_eq!(sel.writes(Clip), 2);
+    }
+
+    #[test]
+    fn same_text_from_another_owner_is_written_again() {
+        let (mut s, sel, _) = active();
+        sel.set(Clip, text("nothing to see"));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        sel.set(Clip, text("nothing to see"));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        assert_eq!(sel.writes(Clip), 2);
+        assert_eq!(sel.get(Clip), text("nothing to see"));
+        assert_eq!(s.on_change(Clip), Outcome::Own);
+        assert_eq!(sel.writes(Clip), 2);
+    }
+
+    #[test]
+    fn unknown_owner_falls_back_to_text() {
+        let (mut s, sel, _) = active();
+        sel.owners_unknown(true);
+        sel.set(Clip, text("nothing to see"));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        sel.set(Clip, text("nothing to see"));
         assert_eq!(s.on_change(Clip), Outcome::Own);
         assert_eq!(sel.writes(Clip), 1);
+    }
+
+    /// An owner that was known after the write but cannot be determined now: the text
+    /// decides, as without any owner.
+    #[test]
+    fn owner_lost_after_write_falls_back_to_text() {
+        let (mut s, sel, _) = active();
+        sel.set(Clip, text(SAMPLE));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        sel.set(Clip, text(&obfuscated(SAMPLE)));
+        sel.owners_unknown(true);
+        assert_eq!(s.on_change(Clip), Outcome::Own);
+        assert_eq!(sel.writes(Clip), 1);
+    }
+
+    #[test]
+    fn same_primary_text_from_another_owner_is_replaced() {
+        let (mut s, sel, _) = active_with(PrimaryMode::Watch);
+        sel.set(Primary, text("nothing to see"));
+        assert_eq!(s.on_change(Primary), Outcome::Replaced);
+        sel.set(Primary, text("nothing to see"));
+        assert_eq!(s.on_change(Primary), Outcome::Replaced);
+        assert_eq!(sel.writes(Primary), 2);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 ---
 id: "0040"
 title: Recognise the session's own write by ownership, not by text
-status: todo
+status: done
 depends_on: ["0019", "0021"]
 ---
 

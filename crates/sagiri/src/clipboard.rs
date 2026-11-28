@@ -50,7 +50,18 @@ pub trait SelectionClipboard {
     fn read(&mut self, selection: Selection) -> anyhow::Result<Content>;
     fn write_text(&mut self, selection: Selection, text: &str) -> anyhow::Result<()>;
     fn clear(&mut self, selection: Selection) -> anyhow::Result<()>;
+    /// Who owns the selection right now, or `None` where that cannot be determined: no
+    /// X11, a failed request, no owner. Two answers are equal if and only if they name the
+    /// same owner. The default knows no owner.
+    fn owner(&mut self, _selection: Selection) -> Option<Owner> {
+        None
+    }
 }
+
+/// The owner of a selection: on X11 the window that holds it. It names a window, never
+/// content.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Owner(u32);
 
 /// The result of asking a selection for one kind of content.
 ///
@@ -175,6 +186,11 @@ impl SelectionClipboard for SystemClipboard {
         let cb = self.open()?;
         Ok(platform::clear(cb, selection)?)
     }
+
+    fn owner(&mut self, selection: Selection) -> Option<Owner> {
+        platform::check(selection).ok()?;
+        platform::owner(selection)
+    }
 }
 
 /// The selection-specific arboard calls. The `cfg` is the one under which arboard exports
@@ -184,7 +200,7 @@ impl SelectionClipboard for SystemClipboard {
     not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
 ))]
 mod platform {
-    use super::{Offer, Selection};
+    use super::{Offer, Owner, Selection};
     use arboard::{ClearExtLinux, Clipboard, Error, GetExtLinux, LinuxClipboardKind, SetExtLinux};
     use std::path::PathBuf;
 
@@ -215,6 +231,17 @@ mod platform {
         Offer::Unknown
     }
 
+    /// Asks the X server. Only on Linux, where `x11rb` is a dependency.
+    #[cfg(target_os = "linux")]
+    pub fn owner(selection: Selection) -> Option<Owner> {
+        super::targets::owner(selection)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn owner(_selection: Selection) -> Option<Owner> {
+        None
+    }
+
     pub fn text(cb: &mut Clipboard, selection: Selection) -> Result<String, Error> {
         cb.get().clipboard(kind(selection)).text()
     }
@@ -243,7 +270,7 @@ mod platform {
     not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
 )))]
 mod platform {
-    use super::{Offer, Selection};
+    use super::{Offer, Owner, Selection};
     use arboard::{Clipboard, Error};
     use std::path::PathBuf;
 
@@ -263,6 +290,11 @@ mod platform {
     /// No query for the owner's targets here.
     pub fn offer(_selection: Selection) -> Offer {
         Offer::Unknown
+    }
+
+    /// No query for the owner here.
+    pub fn owner(_selection: Selection) -> Option<Owner> {
+        None
     }
 
     pub fn text(cb: &mut Clipboard, _selection: Selection) -> Result<String, Error> {
@@ -291,7 +323,7 @@ pub use fake::{FakeClipboard, FakeSelections};
 
 #[cfg(test)]
 mod fake {
-    use super::{Clipboard, Content, Selection, SelectionClipboard};
+    use super::{Clipboard, Content, Owner, Selection, SelectionClipboard};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -345,6 +377,8 @@ mod fake {
     /// The state of one selection in `FakeSelections`.
     struct Slot {
         content: Content,
+        /// `None` at the start and after a clear.
+        owner: Option<Owner>,
         fail_read: bool,
         fail_write: bool,
         fail_clear: bool,
@@ -357,6 +391,7 @@ mod fake {
         fn default() -> Self {
             Self {
                 content: Content::Other,
+                owner: None,
                 fail_read: false,
                 fail_write: false,
                 fail_clear: false,
@@ -371,6 +406,10 @@ mod fake {
     struct Slots {
         clipboard: Slot,
         primary: Slot,
+        /// The last owner handed out. Every `set` and every write gets the next one.
+        last_owner: u32,
+        /// `owner` reports `None` whoever owns the selection.
+        owners_unknown: bool,
     }
 
     impl Slots {
@@ -380,10 +419,19 @@ mod fake {
                 Selection::Primary => &mut self.primary,
             }
         }
+
+        /// A new owner, different from every one before, takes `selection` over.
+        fn take_over(&mut self, selection: Selection) {
+            self.last_owner += 1;
+            let owner = Owner(self.last_owner);
+            self.slot(selection).owner = Some(owner);
+        }
     }
 
-    /// Both selections in memory, each starting as `Content::Other`. Clones share the same
-    /// state. Every call to `read`, `write_text` or `clear` is counted, failed ones too.
+    /// Both selections in memory, each starting as `Content::Other` without an owner.
+    /// Clones share the same state. Every call to `read`, `write_text` or `clear` is
+    /// counted, failed ones too. Every `set` and every successful write give the selection
+    /// a new owner, as if another program had copied; a clear leaves it without one.
     #[derive(Clone, Default)]
     pub struct FakeSelections(Rc<RefCell<Slots>>);
 
@@ -392,10 +440,17 @@ mod fake {
             f(self.0.borrow_mut().slot(selection))
         }
         pub fn set(&self, selection: Selection, content: Content) {
-            self.with(selection, |s| s.content = content);
+            let mut slots = self.0.borrow_mut();
+            slots.slot(selection).content = content;
+            slots.take_over(selection);
         }
         pub fn get(&self, selection: Selection) -> Content {
             self.with(selection, |s| s.content.clone())
+        }
+        /// With `true`, `owner` reports `None` for both selections, as where the owner
+        /// cannot be determined.
+        pub fn owners_unknown(&self, unknown: bool) {
+            self.0.borrow_mut().owners_unknown = unknown;
         }
         pub fn fail_read(&self, selection: Selection, fail: bool) {
             self.with(selection, |s| s.fail_read = fail);
@@ -435,7 +490,9 @@ mod fake {
                 }
                 s.content = Content::Text(text.to_string());
                 Ok(())
-            })
+            })?;
+            self.0.borrow_mut().take_over(selection);
+            Ok(())
         }
         fn clear(&mut self, selection: Selection) -> anyhow::Result<()> {
             self.with(selection, |s| {
@@ -444,8 +501,16 @@ mod fake {
                     anyhow::bail!("fake clear failure");
                 }
                 s.content = Content::Other;
+                s.owner = None;
                 Ok(())
             })
+        }
+        fn owner(&mut self, selection: Selection) -> Option<Owner> {
+            let mut slots = self.0.borrow_mut();
+            if slots.owners_unknown {
+                return None;
+            }
+            slots.slot(selection).owner
         }
     }
 }
@@ -672,5 +737,47 @@ mod tests {
         assert!(h.write_text(Clip, "new").is_err());
         assert!(h.clear(Clip).is_err());
         assert_eq!(fake.get(Clip), Content::Text("keep".into()));
+    }
+
+    #[test]
+    fn fake_owner_changes_with_every_set_and_write() {
+        let fake = FakeSelections::default();
+        let mut h = fake.clone();
+        assert_eq!(h.owner(Clip), None);
+
+        fake.set(Clip, Content::Text("a".into()));
+        let first = h.owner(Clip);
+        assert!(first.is_some());
+        assert_eq!(h.owner(Clip), first, "a read of the owner changes nothing");
+        h.read(Clip).unwrap();
+        assert_eq!(h.owner(Clip), first, "a read changes nothing");
+
+        fake.set(Clip, Content::Text("a".into()));
+        let second = h.owner(Clip);
+        assert!(second.is_some() && second != first);
+
+        h.write_text(Clip, "a").unwrap();
+        let third = h.owner(Clip);
+        assert!(third.is_some() && third != first && third != second);
+
+        fake.fail_write(Clip, true);
+        assert!(h.write_text(Clip, "b").is_err());
+        assert_eq!(h.owner(Clip), third, "a failed write changes nothing");
+
+        h.clear(Clip).unwrap();
+        assert_eq!(h.owner(Clip), None);
+        assert_eq!(h.owner(Primary), None, "the selections are separate");
+    }
+
+    #[test]
+    fn fake_owners_unknown_switch() {
+        let fake = FakeSelections::default();
+        let mut h = fake.clone();
+        fake.set(Clip, Content::Text("a".into()));
+        fake.set(Primary, Content::Text("a".into()));
+        fake.owners_unknown(true);
+        assert_eq!((h.owner(Clip), h.owner(Primary)), (None, None));
+        fake.owners_unknown(false);
+        assert!(h.owner(Clip).is_some() && h.owner(Primary).is_some());
     }
 }

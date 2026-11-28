@@ -5,6 +5,9 @@
 //!
 //! The query uses its own connection and window, and reads only the list of targets,
 //! never the content of the selection.
+//!
+//! `owner` tells which window owns a selection, so that the session can tell its own
+//! write from another program's copy of the same text.
 
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,7 +20,7 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME, NONE};
 
-use super::{Offer, Selection};
+use super::{Offer, Owner, Selection};
 
 /// The targets arboard asks for when it reads text. An owner that lists one of them
 /// offers text.
@@ -48,6 +51,17 @@ pub fn offer(selection: Selection) -> Offer {
     query(selection).unwrap_or(Offer::Unknown)
 }
 
+/// The window that owns `selection`. `None` if `WAYLAND_DISPLAY` is set (as for `offer`),
+/// if a request fails and if the selection has no owner.
+pub fn owner(selection: Selection) -> Option<Owner> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return None;
+    }
+    let (conn, _) = RustConnection::connect(None).ok()?;
+    let selection_atom = selection_atom(&conn, selection)?;
+    owner_window(&conn, selection_atom).map(Owner)
+}
+
 /// `Offer::Text` if `listed` contains one of `text`, otherwise `Offer::NoText`.
 fn decide(listed: &[Atom], text: &[Atom]) -> Offer {
     if listed
@@ -64,23 +78,30 @@ fn intern(conn: &RustConnection, name: &[u8]) -> Option<Atom> {
     Some(conn.intern_atom(false, name).ok()?.reply().ok()?.atom)
 }
 
-/// `None` stands for every case that ends in `Offer::Unknown`.
-fn query(selection: Selection) -> Option<Offer> {
-    let (conn, screen) = RustConnection::connect(None).ok()?;
-    let root = conn.setup().roots.get(screen)?.root;
-    let selection_atom = match selection {
-        Selection::Clipboard => intern(&conn, b"CLIPBOARD")?,
-        Selection::Primary => AtomEnum::PRIMARY.into(),
-    };
+fn selection_atom(conn: &RustConnection, selection: Selection) -> Option<Atom> {
+    match selection {
+        Selection::Clipboard => intern(conn, b"CLIPBOARD"),
+        Selection::Primary => Some(AtomEnum::PRIMARY.into()),
+    }
+}
+
+/// The owner of `selection`, or `None` if the request fails or there is no owner.
+fn owner_window(conn: &RustConnection, selection: Atom) -> Option<Window> {
     let owner = conn
-        .get_selection_owner(selection_atom)
+        .get_selection_owner(selection)
         .ok()?
         .reply()
         .ok()?
         .owner;
-    if owner == NONE {
-        return None;
-    }
+    (owner != NONE).then_some(owner)
+}
+
+/// `None` stands for every case that ends in `Offer::Unknown`.
+fn query(selection: Selection) -> Option<Offer> {
+    let (conn, screen) = RustConnection::connect(None).ok()?;
+    let root = conn.setup().roots.get(screen)?.root;
+    let selection_atom = selection_atom(&conn, selection)?;
+    owner_window(&conn, selection_atom)?;
     let targets = intern(&conn, b"TARGETS")?;
     let property = intern(&conn, PROPERTY)?;
     let text = TEXT_TARGETS

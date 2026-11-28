@@ -565,6 +565,192 @@ fn x11_replaces_text_from_xsel() {
     assert!(!replaced.contains(SAMPLE_IP));
 }
 
+/// The visible text of `RICH_HTML`. It holds no finding.
+const RICH_TEXT: &str = "Dashboard";
+/// A link whose target is the original that must not survive.
+const RICH_HTML: &str = r#"<a href="https://grafana.db1.example.com/d/7f3a">Dashboard</a>"#;
+
+/// A program that copies `RICH_TEXT` as `UTF8_STRING` together with `RICH_HTML` as
+/// `text/html`, as a browser copies a link. It keeps one window for all its copies.
+struct RichOwner {
+    copy: std::sync::mpsc::Sender<()>,
+    lost: std::sync::mpsc::Receiver<()>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl RichOwner {
+    /// Creates the window. It does not own the clipboard until `copy`.
+    fn new() -> Self {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::Event;
+        use x11rb::protocol::xproto::{
+            AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
+            SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, WindowClass,
+        };
+        use x11rb::wrapper::ConnectionExt as _;
+
+        require_x11_test();
+        let (conn, screen) = x11rb::connect(None).expect("cannot connect to the X server");
+        let atom = |name: &[u8]| conn.intern_atom(false, name).unwrap().reply().unwrap().atom;
+        let clipboard = atom(b"CLIPBOARD");
+        let (utf8, html, targets) = (atom(b"UTF8_STRING"), atom(b"text/html"), atom(b"TARGETS"));
+        let window = conn.generate_id().unwrap();
+        let root = conn.setup().roots[screen].root;
+        conn.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            window,
+            root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            x11rb::COPY_FROM_PARENT,
+            &CreateWindowAux::new(),
+        )
+        .unwrap();
+        conn.flush().unwrap();
+
+        let (copy, copy_rx) = std::sync::mpsc::channel::<()>();
+        let (lost_tx, lost) = std::sync::mpsc::channel::<()>();
+        let thread = thread::spawn(move || {
+            // Ends when the test drops the sender, or at the latest after this.
+            let deadline = Instant::now() + 4 * DEADLINE;
+            while Instant::now() < deadline {
+                match copy_rx.try_recv() {
+                    Ok(()) => {
+                        conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME)
+                            .unwrap();
+                        let owner = conn
+                            .get_selection_owner(clipboard)
+                            .unwrap()
+                            .reply()
+                            .unwrap();
+                        assert_eq!(owner.owner, window, "cannot take the clipboard");
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+                let event = match conn.poll_for_event().unwrap() {
+                    Some(event) => event,
+                    None => {
+                        thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                };
+                let request = match event {
+                    Event::SelectionRequest(request) => request,
+                    Event::SelectionClear(_) => {
+                        let _ = lost_tx.send(());
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let (requestor, property) = (request.requestor, request.property);
+                let stored = if request.target == utf8 {
+                    conn.change_property8(
+                        PropMode::REPLACE,
+                        requestor,
+                        property,
+                        utf8,
+                        RICH_TEXT.as_bytes(),
+                    )
+                    .unwrap();
+                    property
+                } else if request.target == html {
+                    conn.change_property8(
+                        PropMode::REPLACE,
+                        requestor,
+                        property,
+                        html,
+                        RICH_HTML.as_bytes(),
+                    )
+                    .unwrap();
+                    property
+                } else if request.target == targets {
+                    conn.change_property32(
+                        PropMode::REPLACE,
+                        requestor,
+                        property,
+                        AtomEnum::ATOM,
+                        &[targets, utf8, html],
+                    )
+                    .unwrap();
+                    property
+                } else {
+                    x11rb::NONE
+                };
+                let notify = SelectionNotifyEvent {
+                    response_type: SELECTION_NOTIFY_EVENT,
+                    sequence: 0,
+                    time: request.time,
+                    requestor,
+                    selection: request.selection,
+                    target: request.target,
+                    property: stored,
+                };
+                conn.send_event(false, requestor, EventMask::NO_EVENT, notify)
+                    .unwrap();
+                conn.flush().unwrap();
+            }
+        });
+        RichOwner {
+            copy,
+            lost,
+            thread: Some(thread),
+        }
+    }
+
+    /// Takes the clipboard over, and returns whether another program took it from this
+    /// one within `DEADLINE`.
+    fn copy_and_wait_for_takeover(&self) -> bool {
+        self.copy.send(()).unwrap();
+        self.lost.recv_timeout(DEADLINE).is_ok()
+    }
+}
+
+impl Drop for RichOwner {
+    fn drop(&mut self) {
+        let (copy, _) = std::sync::mpsc::channel();
+        drop(std::mem::replace(&mut self.copy, copy));
+        if let Some(thread) = self.thread.take() {
+            let result = thread.join();
+            if !thread::panicking() {
+                result.unwrap();
+            }
+        }
+    }
+}
+
+/// The targets the clipboard lists right now, or `None` if it cannot be asked.
+fn clipboard_targets() -> Option<Vec<String>> {
+    let listed = String::from_utf8(xclip_out(&["-t", "TARGETS"])?).ok()?;
+    Some(listed.lines().map(str::to_string).collect())
+}
+
+/// The same plain text copied a second time comes from another owner than Sagiri's last
+/// write, and must be replaced again, so that its `text/html` does not survive.
+#[test]
+#[ignore = "needs an X server; run scripts/x11-test.sh"]
+fn repeated_rich_copy_loses_html() {
+    let session = Session::start("");
+    assert_eq!(session.send("start"), "active");
+    let owner = RichOwner::new();
+    for copy in ["first", "second"] {
+        assert!(
+            owner.copy_and_wait_for_takeover(),
+            "the session did not take the {copy} copy over"
+        );
+        let targets = wait_for("the clipboard to list its targets", clipboard_targets);
+        assert!(
+            !targets.iter().any(|t| t == "text/html"),
+            "text/html survived the {copy} copy: {targets:?}"
+        );
+        assert_eq!(Clipboard::new().text().as_deref(), Some(RICH_TEXT));
+    }
+}
+
 /// The colours of the tray icon, as `src/session/tray.rs` defines them.
 const TRAY_ACTIVE: (u8, u8, u8) = (0x2f, 0xb3, 0x44);
 const TRAY_INACTIVE: (u8, u8, u8) = (0x90, 0x90, 0x90);
