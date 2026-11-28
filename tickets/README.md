@@ -66,6 +66,38 @@ Read this file before starting any ticket. It holds everything the tickets share
 | [0037](0037-core-api-docs.md) | Documented `sagiri-core` API with testable examples | – |
 | [0038](0038-overlong-term-panics.md) | Reject a term that is too long instead of panicking | 0012, 0037 |
 | [0039](0039-system-tray-icon.md) | System tray icon | 0022, 0023 |
+| [0040](0040-own-write-by-ownership.md) | Recognise the session's own write by ownership, not by text | 0019, 0021 |
+| [0041](0041-timed-out-read-fails-closed.md) | Treat a text read that times out as a failure | 0015, 0031 |
+| [0042](0042-wildcard-allow-only-for-hosts.md) | Apply wildcard and network allow entries to hostnames and addresses only | 0012 |
+| [0043](0043-linear-url-and-hostname-rules.md) | Make the URL and hostname rules linear in the length of the input | 0006 |
+| [0044](0044-url-ends-at-field-separator.md) | End a URL's host at characters that cannot be part of it | 0006 |
+| [0045](0045-percent-encoded-values.md) | Detect email addresses and IP addresses next to percent escapes | 0006, 0007 |
+| [0046](0046-ip-addresses-in-tool-output.md) | Detect IP addresses in the formats of common tools | 0004 |
+| [0047](0047-card-number-in-csv.md) | Detect a card number between commas | 0008 |
+| [0048](0048-readme-kept-and-not-replaced.md) | State in the README what each kind keeps and what is not replaced | – |
+| [0049](0049-hostname-with-file-name-tail.md) | Detect a hostname or email address that is followed by a file-name tail | 0006, 0007 |
+| [0050](0050-rich-only-text-in-session-mode.md) | Document that text offered only in a rich or legacy format is left untouched | 0021 |
+| [0051](0051-psl-updates-merged-by-a-person.md) | Let a person merge updates of the public suffix list | 0036 |
+| [0052](0052-unknown-last-label-of-url-host.md) | Replace the last label of a URL host that is no known suffix | 0071 |
+| [0053](0053-query-part-without-value.md) | Run the other rules on a query part without a value | 0006 |
+| [0054](0054-nesting-limit-keeps-nothing.md) | Do not return a fragment unchanged at the nesting limit | 0003 |
+| [0055](0055-no-break-space-as-separator.md) | Accept a no-break space between the groups of a number | 0008, 0009 |
+| [0056](0056-config-file-permissions.md) | Warn about a config file that group or others can read | 0012 |
+| [0057](0057-config-error-echoes-key.md) | Do not echo an unknown config key as it was typed | 0012 |
+| [0058](0058-debug-of-config-and-action.md) | Hand-written Debug for Config and for the paste action | 0011, 0012 |
+| [0059](0059-tui-display-hardening.md) | Sanitize every line the review screen draws, and test the panic hook | 0011 |
+| [0060](0060-x11-connection-is-local.md) | Refuse an X display that is reached over TCP in session mode | 0021 |
+| [0061](0061-control-socket-directory.md) | Refuse a control socket in a directory that others can enter | 0020 |
+| [0062](0062-systemd-unit-hardening.md) | Harden the systemd user unit | 0033 |
+| [0063](0063-pinned-toolchain-and-dependency-checks.md) | Pin the Rust toolchain and check the dependency invariants | 0036 |
+| [0064](0064-readme-release-verification.md) | Make the documented release verification check what the README says | 0035 |
+| [0065](0065-filter-tests-ignore-real-config.md) | Keep the filter tests away from a real config file | 0012 |
+| [0066](0066-fictional-reference-address.md) | Use a documentation address as the reference example | 0004 |
+| [0067](0067-relative-home-is-ignored.md) | Ignore a relative HOME when resolving paths | 0002 |
+| [0068](0068-small-detection-edges.md) | Three small detection edges of the URL and hostname rules | 0006 |
+| [0069](0069-arboard-without-image-support.md) | Build arboard without image support | 0015 |
+| [0070](0070-ip-address-inside-hostname.md) | Replace an IP address inside a hostname as that address | 0071 |
+| [0071](0071-second-scheme-label.md) | A second scheme label next to sagiri/v1 | – |
 
 Order of the MVP tickets: 0001 → 0002 → 0003 are strictly sequential. After 0003, the
 tickets 0004, 0008 and 0009 are independent of each other. After 0004, the tickets 0005 and
@@ -107,6 +139,25 @@ Order of the tickets from 0033 on:
 - 0039 adds the tray icon of session mode. It touches the `[session]` table, the wiring of
   `sagiri-session run`, `tests/session_x11.rs` and the user-facing `README.md`, and is
   independent of the tickets 0033 to 0038.
+
+Order of the tickets from 0040 on. They come from the security review of the whole
+repository at commit `5feb6b7`
+(`.claude/skills/sagiri-security-review/references/guarantees.md` holds its baseline):
+
+- Each ticket is one finding of that review. The tickets are independent of each other
+  unless a line here says otherwise.
+- By severity: 0040 to 0049 are the high findings, 0050 to 0055 the medium ones, 0056 to
+  0069 the low ones. 0070 and 0071 follow from decisions taken after the review.
+- 0040 and 0041 change what session mode does on a copy and come first.
+- 0071 introduces a second scheme label that the key file records. 0052 and 0070 change
+  replacements for existing keys and wait for it.
+- 0048 writes down limits that 0044 to 0047, 0049 and 0053 to 0055 narrow. Whichever is
+  merged later adjusts the README section.
+- 0060 comes before 0062: the unit then allows Unix sockets only.
+- Several tickets touch the same file: `rules/url.rs` (0043, 0044, 0045, 0053, 0068),
+  `rules/hostname.rs` (0043, 0049, 0052, 0068, 0070), `rules/ip.rs` (0045, 0046),
+  `session/core.rs` and `clipboard.rs` (0040, 0041). They run one after another.
+- Expected trivial merge conflicts: the user-facing `README.md` and `guarantees.md`.
 
 This file already describes the state after all of these tickets (layout, pinned API, files,
 crates, workflows). A ticket from 0014 on edits the user-facing `README.md` and `CLAUDE.md`

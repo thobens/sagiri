@@ -12,6 +12,10 @@ and what it knowingly gives away. A review compares the code with this file.
 The tables were derived from the code at commit `43cb29b` (version 0.1.2). Verify every row
 that the reviewed scope touches; do not trust the table over the code.
 
+The full review at commit `5feb6b7` led to decisions that the code does not implement yet.
+They are listed under [Decided, not yet in the code](#decided-not-yet-in-the-code), each
+with its ticket.
+
 ## Contents
 
 - [What has to be protected](#what-has-to-be-protected)
@@ -19,6 +23,7 @@ that the reviewed scope touches; do not trust the table over the code.
 - [Guarantees](#guarantees)
 - [Leakage budget](#leakage-budget)
 - [Accepted limits](#accepted-limits)
+- [Decided, not yet in the code](#decided-not-yet-in-the-code)
 - [Open points](#open-points)
 - [Constraints on fixes](#constraints-on-fixes)
 
@@ -91,6 +96,10 @@ Every part of a replacement that is not kept on purpose (see the leakage budget)
 function of `HMAC-SHA256(key, "sagiri/v1" 0 domain 0 input)` and of nothing else. Without
 the key, a replacement is as good as random within its shape.
 
+The scheme label (`sagiri/v1`) belongs to the key: the key file records it, and a file
+without a mark is `sagiri/v1`. A key never changes its label unless the user asks for it,
+and two labels give unlinkable replacements for the same key and input.
+
 - Each use of the key has its own domain label, and one label is used with one primitive
   (`stream`, `permute`, `mimic`) and one encoding of its input.
 - Bijections (`permute`, `permute_within`) stay bijections on exactly the intended set.
@@ -114,8 +123,9 @@ Adversaries: A1, A2, A3.
 A value of a kind that the README says Sagiri replaces is found and replaced wherever it
 appears in a realistic text, unless the README names the exception. Realistic means: in
 the output of a common tool, in a common file format, or in ordinary writing. A miss puts an
-original into the output: it is the most direct leak there is, and the recipient cannot
-tell it from a replacement, but the user believes it is gone.
+original into the output: it is the most direct leak there is, and the user believes it
+is gone. The recipient can often tell a survivor from a replacement: pseudo-text made by
+`mimic` uses 19 letters and alternates consonants and vowels.
 
 This guarantee cannot be absolute. Its testable form: there is no class of misses that is
 both realistic and missing from the README. Whether a rejection was deliberate does not
@@ -129,6 +139,10 @@ Adversaries: A1 (benefits from every miss), A4 (provokes misses).
 - In session mode, a text that cannot be replaced is not left on the selection: the
   selection is cleared and the user is told. If clearing fails too, the user is told that
   the original is still there.
+- A text read that fails or times out counts as "cannot be replaced". Only a selection
+  whose owner offers no text target is left alone.
+- A selection that another program owns is never taken for Sagiri's own output, whatever
+  its text is. Otherwise the rich formats of that program survive.
 - A panic, a hang or a crash on crafted input must not turn into "the original was
   delivered and nobody noticed". In session mode an unreplaced clipboard is exactly that.
 - No code path silently returns the original for a value that was detected. Each
@@ -155,6 +169,12 @@ Adversaries: A5, A7.
   first.
 - An automatic dependency update that changes what is *detected* is caught by a test, or
   it is merged by a person.
+- Sagiri follows the public suffix list. An update of `psl` can change both: whether a
+  bare name is detected, and where the kept suffix of a hostname begins. The golden
+  vectors cover only a handful of suffixes, so such an update is merged by a person. A
+  hostname under a suffix whose status in the list changed may get a different
+  replacement for the same key. That is the one exception to "the same key gives the same
+  replacements in every version".
 
 Adversary: A7.
 
@@ -167,9 +187,9 @@ where a row says so. IP addresses do not keep it: the output is written in canon
 
 | Kind | Kept in the clear | Replaced | Input of the derivation |
 |---|---|---|---|
-| IPv4 | The block: `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `100.64/10`, or public. Not replaced at all: `0/8`, `127/8`, and `224.0.0.0` and above | The rest of the address, by a bijection inside the block. The spelling is not kept | In a private block: the host bits, under a label per block. Public: the whole address. Leading zeros do not matter |
+| IPv4 | The block: `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `100.64/10`, or public. Not replaced at all: `0/8`, `127/8`, and `224.0.0.0` and above. A bijection has fixed points: about one address per block and key maps to itself and stays | The rest of the address, by a bijection inside the block. The spelling is not kept | In a private block: the host bits, under a label per block. Public: the whole address. Leading zeros do not matter |
 | IPv6 | `::`, `::1` and `ff00::/8` are not replaced. Link-local keeps the first 64 bits, unique-local the first byte, global unicast (`2000::/3`) the first 3 bits, everything else the first 16 bits. An IPv4-mapped address follows the IPv4 row | The remaining bits, from a stream | All 16 bytes. The output is written in canonical form, so the original spelling is lost |
-| Hostname | The public or internal suffix (`com`, `co.uk`, `corp`, `internal`, `lan`, `local`, `home.arpa`, ...); the number of labels; the shape of every label. Reserved names are not replaced: `example.com`, `example.net`, `example.org` and everything under them, and names ending in `example`, `invalid`, `localhost`, `test` | Every label left of the suffix | Per label: the lower-cased label and everything to its right. So two names share the replacement of a common parent (`a.corp.acme.com`, `b.corp.acme.com`), and the output shows which names share one |
+| Hostname | The public or internal suffix (`com`, `co.uk`, `corp`, `internal`, `lan`, `local`, `home.arpa`, ...); the number of labels; the shape of every label. A name that is only a suffix (`co.uk`) is kept. Reserved names are not replaced: `example.com`, `example.net`, `example.org` and everything under them, and names ending in `example`, `invalid`, `localhost`, `test` | Every label left of the suffix. An IP address written inside a name is replaced as that address | Per label: the lower-cased label and everything to its right. So two names share the replacement of a common parent (`a.corp.acme.com`, `b.corp.acme.com`), and the output shows which names share one. Labels that spell an IP address: the address, as in the IP rows |
 | URL | Scheme, port, path, query keys, fragment, percent-escapes, all punctuation. Path and fragment change only where another rule finds a value in them. A query part without `=` or with an empty value is kept. A host made of digits and dots that is not an IPv4 address is kept | Host (as hostname or IP), userinfo, query values | Host: as above. Userinfo and query values: the value and its position |
 | Email | The shape of the local part; the domain's kept parts as for a hostname. An allowed domain is kept, the local part is still replaced | Local part and domain | Local part: the whole lower-cased address. Domain: as a hostname, so the same domain gets the same replacement in an address, a URL and on its own |
 | Payment card | The brand prefix (1 to 4 digits), the number of digits, the grouping | All other digits; the check digit is recomputed | The digits |
@@ -210,10 +230,28 @@ them in plain words:
 | The config file holds the sensitive terms in plain text | `README.md` (Configuration) |
 | In the TUI the original is visible on screen | by design: it is the review screen |
 | Pasted text in memory is not zeroized, and may reach swap or a core dump | not documented; hardening only (out-of-scope adversary) |
-| Kinds on the backlog are not replaced: MAC addresses, secrets and tokens, national phone formats, national identifiers, person names, UUIDs | `tickets/README.md` (Backlog); check what `README.md` says |
+| Kinds on the backlog are not replaced: MAC addresses, secrets and tokens, national phone formats, national identifiers, person names, UUIDs | `tickets/README.md` (Backlog). `README.md` does not say it until ticket 0048 |
+| A hostname under a suffix whose status in the public suffix list changed may get a different replacement after an update | this file (G8). `README.md` says the opposite until ticket 0051 |
 
 Before relying on a row, open the document it names and check that the sentence is still
 there and still true.
+
+## Decided, not yet in the code
+
+Decisions of the review at commit `5feb6b7`. This file already states the decided
+behaviour; the code follows with the ticket. Until the ticket is merged, a review that
+meets the difference cites the ticket instead of reporting it as new. An entry leaves this
+list when its ticket is merged.
+
+| Decision | Where this file states it | Ticket |
+|---|---|---|
+| An IP address inside a hostname (`192.0.2.10.nip.io`, `ip-192-0-2-10.eu.compute.internal`, `10.2.0.192.in-addr.arpa`) gets the replacement of the bare address. Today it is replaced as hostname labels: the number of digits of each part survives, and the result is not linked to the bare address | Leakage budget, row Hostname | 0070 (changes replacements: needs the scheme label of 0071) |
+| The user-facing `README.md` states the leakage budget: what each kind keeps, what is not replaced, and that a consistent mapping can be tested with chosen text. Today it names one limit for hostnames | Accepted limits | 0048 |
+| A text read that fails or times out is a failure: the selection is cleared and the user is told. Today a timed-out read counts as "no text" and the original stays | G6 | 0041 |
+| A selection that another program owns is never taken for Sagiri's own output. Today the comparison is by text only | G6 | 0040 |
+| Sagiri follows the public suffix list; a person merges its updates. Today Renovate merges them automatically | G8 | 0051 |
+| A second scheme label lives next to `sagiri/v1`, and the key file records which one a key uses. A file without a mark is `sagiri/v1`; a new key gets the newest label; an existing key moves only when the user asks for it. Three fixes that change replacements wait for it: the address inside a hostname (0070), the unknown last label of a URL host (0052), and the rest of a query value that another rule replaced in part (out of scope of 0045, no ticket yet). Today `SCHEME` is a constant and the key file holds the key only | G3 | 0071 |
+| The reference example of the tests and documents is an address of a documentation range. Today it is `172.55.0.1`, a public address | "Tests, examples and the repository" in `channels.md` | 0066 |
 
 ## Open points
 
@@ -221,17 +259,17 @@ Known and not decided. A review that meets one of these cites it under "Decision
 instead of reporting it as new, and does not rate it. An entry leaves this list when the
 project decides: it becomes a row of the budget, an accepted limit, or a ticket.
 
-- **A value inside a value of another kind follows the rule that wins the overlap.** An
-  address inside a hostname (`192.0.2.10.nip.io`, `ip-192-0-2-10.eu.compute.internal`,
-  `10.2.0.192.in-addr.arpa`) is replaced as hostname labels: the number of digits of each
-  part survives, and the result is not linked to the replacement of the bare address. The
-  hostname row allows the shape of a label; the IPv4 row allows only the block. Which row
-  governs is not decided.
-- **The README does not state the leakage budget.** It says that values get a
-  realistic-looking fake value, and names one limit for hostnames. What each kind keeps,
-  and that a consistent mapping can be tested with chosen text, is written only here and
-  in the tickets. Until the README says it, the "accepted" consequences of the budget are
-  accepted by the project but unknown to users.
+- **Text that a selection offers only in a rich or legacy format** (`text/html`,
+  `text/rtf`, `COMPOUND_TEXT`, a charset other than UTF-8) is left untouched in session
+  mode. Whether that is an accepted limit that the README states, or such a selection is
+  cleared while a session is active, is not decided. Ticket 0050 documents it and leaves
+  the second option open.
+- **A config file that group or others can read** is used without a message, although it
+  holds the terms. Refusing it like the key file would break dotfiles set-ups; a warning
+  is the proposal of ticket 0056.
+- **A6 and core dumps.** The adversary table lists a core dump among the diagnostics; the
+  accepted limits call a core dump of pasted text hardening for an out-of-scope
+  adversary. Ticket 0062 (`LimitCORE=0` in the unit) covers session mode either way.
 
 ## Constraints on fixes
 
@@ -244,5 +282,7 @@ A review proposes directions for fixes. These rules limit them:
   they report, because a false positive damages the user's text. Weigh a miss against the
   false positives its fix would cause, and say which one the finding accepts.
 - **No `unsafe`.** Hardening that needs `libc` calls (`prctl`, `mlock`, `setrlimit`) is
-  not available in this workspace. Look for a safe route (a systemd directive, a
-  documented recommendation) or record the limit.
+  not available through `libc` in this workspace. Look for a safe route: a systemd
+  directive, a documented recommendation, or a safe wrapper of a crate that is already in
+  the tree (`rustix` 1.1 has a safe `setrlimit` and `set_dumpable_behavior`; as a direct
+  dependency it needs a ticket). Otherwise record the limit.
