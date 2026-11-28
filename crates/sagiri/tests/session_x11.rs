@@ -379,23 +379,30 @@ impl Drop for Owner {
     }
 }
 
-/// How `TextOwner` handles a `TARGETS` request.
+/// How `text_owner` handles a `TARGETS` request.
 #[derive(Clone, Copy)]
 enum TargetsReply {
     /// Answers with property `None`, as for a target it does not offer.
     Refuse,
     /// Sends no answer at all.
     Ignore,
+    /// Lists `TARGETS` and `UTF8_STRING`.
+    ListText,
 }
 
-/// A clipboard owner that serves `text` as `UTF8_STRING`, refuses every other target
-/// and handles `TARGETS` as `reply` says. Returns once it owns the clipboard; its thread
-/// ends when another program takes the clipboard over, or after `DEADLINE`.
-fn text_owner(text: &'static str, reply: TargetsReply) -> thread::JoinHandle<()> {
+/// The time-out of an `arboard` read that the owner does not answer, 4 s, with a margin.
+const READ_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// A clipboard owner that serves `text` as `UTF8_STRING`, or never answers a request for
+/// `UTF8_STRING` if `text` is `None`. It refuses every other target and handles `TARGETS`
+/// as `reply` says. Returns once it owns the clipboard. Its thread returns `true` when
+/// another program takes the clipboard over or clears it, and `false` after `DEADLINE`
+/// plus `READ_TIMEOUT`.
+fn text_owner(text: Option<&'static str>, reply: TargetsReply) -> thread::JoinHandle<bool> {
     use x11rb::connection::Connection as _;
     use x11rb::protocol::Event;
     use x11rb::protocol::xproto::{
-        ConnectionExt as _, CreateWindowAux, EventMask, PropMode, SELECTION_NOTIFY_EVENT,
+        AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, SELECTION_NOTIFY_EVENT,
         SelectionNotifyEvent, WindowClass,
     };
     use x11rb::wrapper::ConnectionExt as _;
@@ -430,7 +437,7 @@ fn text_owner(text: &'static str, reply: TargetsReply) -> thread::JoinHandle<()>
     assert_eq!(owner.owner, window, "cannot take the clipboard");
 
     thread::spawn(move || {
-        let deadline = Instant::now() + DEADLINE;
+        let deadline = Instant::now() + DEADLINE + READ_TIMEOUT;
         while Instant::now() < deadline {
             let event = match conn.poll_for_event().unwrap() {
                 Some(event) => event,
@@ -441,10 +448,11 @@ fn text_owner(text: &'static str, reply: TargetsReply) -> thread::JoinHandle<()>
             };
             let request = match event {
                 Event::SelectionRequest(request) => request,
-                Event::SelectionClear(_) => return,
+                Event::SelectionClear(_) => return true,
                 _ => continue,
             };
             let property = if request.target == utf8 {
+                let Some(text) = text else { continue };
                 conn.change_property8(
                     PropMode::REPLACE,
                     request.requestor,
@@ -456,6 +464,16 @@ fn text_owner(text: &'static str, reply: TargetsReply) -> thread::JoinHandle<()>
                 request.property
             } else if request.target == targets && matches!(reply, TargetsReply::Ignore) {
                 continue;
+            } else if request.target == targets && matches!(reply, TargetsReply::ListText) {
+                conn.change_property32(
+                    PropMode::REPLACE,
+                    request.requestor,
+                    request.property,
+                    AtomEnum::ATOM,
+                    &[targets, utf8],
+                )
+                .unwrap();
+                request.property
             } else {
                 x11rb::NONE
             };
@@ -472,6 +490,7 @@ fn text_owner(text: &'static str, reply: TargetsReply) -> thread::JoinHandle<()>
                 .unwrap();
             conn.flush().unwrap();
         }
+        false
     })
 }
 
@@ -481,7 +500,7 @@ fn text_owner(text: &'static str, reply: TargetsReply) -> thread::JoinHandle<()>
 fn x11_replaces_text_from_owner_refusing_targets() {
     let session = Session::start("");
     assert_eq!(session.send("start"), "active");
-    let owner = text_owner(SAMPLE, TargetsReply::Refuse);
+    let owner = text_owner(Some(SAMPLE), TargetsReply::Refuse);
     let replaced = Clipboard::new().replaced(SAMPLE);
     assert!(!replaced.contains(SAMPLE_IP));
     owner.join().unwrap();
@@ -494,10 +513,60 @@ fn x11_replaces_text_from_owner_refusing_targets() {
 fn x11_replaces_text_from_owner_ignoring_targets() {
     let session = Session::start("");
     assert_eq!(session.send("start"), "active");
-    let owner = text_owner(SAMPLE, TargetsReply::Ignore);
+    let owner = text_owner(Some(SAMPLE), TargetsReply::Ignore);
     let replaced = Clipboard::new().replaced(SAMPLE);
     assert!(!replaced.contains(SAMPLE_IP));
     owner.join().unwrap();
+}
+
+/// The owner of the clipboard, or `None` if it has none.
+fn clipboard_owner() -> Option<u32> {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+
+    let (conn, _) = x11rb::connect(None).expect("cannot connect to the X server");
+    let clipboard = conn
+        .intern_atom(false, b"CLIPBOARD")
+        .unwrap()
+        .reply()
+        .unwrap()
+        .atom;
+    let owner = conn
+        .get_selection_owner(clipboard)
+        .unwrap()
+        .reply()
+        .unwrap()
+        .owner;
+    (owner != x11rb::NONE).then_some(owner)
+}
+
+/// An owner that lists text and never delivers it: the read times out, and the session
+/// clears the clipboard and says so instead of leaving the selection alone.
+#[test]
+#[ignore = "needs an X server; run scripts/x11-test.sh"]
+fn silent_text_owner_is_cleared() {
+    let session = Session::start("");
+    assert_eq!(session.send("start"), "active");
+    let owner = text_owner(None, TargetsReply::ListText);
+    let cleared = "sagiri-session: the clipboard could not be replaced and was cleared";
+    let deadline = Instant::now() + READ_TIMEOUT;
+    let log = loop {
+        let log = std::fs::read_to_string(session.log()).unwrap();
+        if log.lines().any(|line| line == cleared) {
+            break log;
+        }
+        assert!(Instant::now() < deadline, "not cleared: {log}");
+        thread::sleep(POLL);
+    };
+    assert_eq!(
+        log.lines().collect::<Vec<_>>(),
+        ["sagiri-session: session started", cleared],
+        "{log}"
+    );
+    assert!(owner.join().unwrap(), "the owner kept the clipboard");
+    assert!(
+        clipboard_owner().is_none() || Clipboard::new().text().is_none(),
+        "the clipboard still holds text"
+    );
 }
 
 /// `xclip -t image/png` answers a text request with the PNG; the session must still treat

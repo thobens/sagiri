@@ -80,8 +80,20 @@ pub enum Offer {
     Text,
     /// The owner lists its targets, and none of them is text.
     NoText,
-    /// Not known: the owner did not answer, or the platform has no such query.
-    Unknown,
+    /// Not known: the owner did not answer, the selection has no owner, or the platform
+    /// has no such query. Whether the selection has an owner is known in part.
+    Unknown(Owned),
+}
+
+/// Whether a selection has an owner, as far as `Offer::Unknown` knows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Owned {
+    /// Some program owns the selection.
+    Yes,
+    /// Nobody owns the selection, as with an empty clipboard.
+    No,
+    /// It cannot be told: no X11, or a failed request.
+    NotKnown,
 }
 
 const TEXT_READ_FAILED: &str = "the selection could not be read as text";
@@ -89,23 +101,30 @@ const TEXT_READ_FAILED: &str = "the selection could not be read as text";
 /// Decides what a selection holds from a file probe, what the owner offers and a text
 /// probe: files first, then text. A failed file probe counts as absent. An owner that
 /// offers no text holds no text, whatever the text probe says. Otherwise a failed text
-/// probe is an error; `Offer::Unknown` counts as offering text.
+/// probe is an error, and so is an absent one where the selection has an owner that offers
+/// text or might: it said it has text, or did not say, and did not deliver it in time. An
+/// absent text without an owner, or where the owner is not known, and an empty text are
+/// `Content::Other`.
 pub fn classify(files: Probe<usize>, offer: Offer, text: Probe<String>) -> anyhow::Result<Content> {
     match files {
         Probe::Found(n) if n > 0 => return Ok(Content::Files),
         Probe::Found(_) | Probe::Absent | Probe::Failed => {}
     }
-    if offer == Offer::NoText {
-        return Ok(Content::Other);
-    }
-    match text {
-        Probe::Found(s) if !s.is_empty() => Ok(Content::Text(s)),
-        Probe::Found(_) | Probe::Absent => Ok(Content::Other),
-        Probe::Failed => anyhow::bail!(TEXT_READ_FAILED),
+    match (offer, text) {
+        (Offer::NoText, _) => Ok(Content::Other),
+        (_, Probe::Found(s)) if !s.is_empty() => Ok(Content::Text(s)),
+        (_, Probe::Found(_)) => Ok(Content::Other),
+        (Offer::Text | Offer::Unknown(Owned::Yes), Probe::Absent) => {
+            anyhow::bail!(TEXT_READ_FAILED)
+        }
+        (Offer::Unknown(Owned::No | Owned::NotKnown), Probe::Absent) => Ok(Content::Other),
+        (_, Probe::Failed) => anyhow::bail!(TEXT_READ_FAILED),
     }
 }
 
-/// `ContentNotAvailable` is `Absent`, every other error is `Failed`.
+/// `ContentNotAvailable` is `Absent`, every other error is `Failed`. arboard also returns
+/// `ContentNotAvailable` when the owner does not answer in time; `classify` tells the two
+/// apart by what the owner offers.
 fn probe<T>(result: Result<T, arboard::Error>) -> Probe<T> {
     match result {
         Ok(v) => Probe::Found(v),
@@ -170,7 +189,7 @@ impl SelectionClipboard for SystemClipboard {
         // An owner without text is not asked for it: the answer would be its other data.
         let text = match offer {
             Offer::NoText => Probe::Absent,
-            Offer::Text | Offer::Unknown => probe(platform::text(cb, selection)),
+            Offer::Text | Offer::Unknown(_) => probe(platform::text(cb, selection)),
         };
         classify(files, offer, text)
     }
@@ -228,7 +247,7 @@ mod platform {
 
     #[cfg(not(target_os = "linux"))]
     pub fn offer(_selection: Selection) -> Offer {
-        Offer::Unknown
+        Offer::Unknown(super::Owned::NotKnown)
     }
 
     /// Asks the X server. Only on Linux, where `x11rb` is a dependency.
@@ -270,7 +289,7 @@ mod platform {
     not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
 )))]
 mod platform {
-    use super::{Offer, Owner, Selection};
+    use super::{Offer, Owned, Owner, Selection};
     use arboard::{Clipboard, Error};
     use std::path::PathBuf;
 
@@ -289,7 +308,7 @@ mod platform {
 
     /// No query for the owner's targets here.
     pub fn offer(_selection: Selection) -> Offer {
-        Offer::Unknown
+        Offer::Unknown(Owned::NotKnown)
     }
 
     /// No query for the owner here.
@@ -555,11 +574,22 @@ mod tests {
     }
 
     /// The offers under which the text probe decides.
-    const TEXT_OFFERS: [Offer; 2] = [Offer::Text, Offer::Unknown];
+    const TEXT_OFFERS: [Offer; 4] = [
+        Offer::Text,
+        Offer::Unknown(Owned::Yes),
+        Offer::Unknown(Owned::No),
+        Offer::Unknown(Owned::NotKnown),
+    ];
+
+    /// The offers where the owner has text, or might, and must deliver it.
+    const OWNED_TEXT_OFFERS: [Offer; 2] = [Offer::Text, Offer::Unknown(Owned::Yes)];
+
+    /// The offers of a selection without an owner, or whose owner is not known.
+    const UNOWNED_OFFERS: [Offer; 2] = [Offer::Unknown(Owned::No), Offer::Unknown(Owned::NotKnown)];
 
     #[test]
     fn classify_files_win_over_text() {
-        for offer in [Offer::Text, Offer::NoText, Offer::Unknown] {
+        for offer in TEXT_OFFERS.into_iter().chain([Offer::NoText]) {
             let cases = [
                 text("/home/alice/report.txt"),
                 text(""),
@@ -590,15 +620,39 @@ mod tests {
         }
     }
 
+    /// The owner said it has text and did not deliver it, for example because the read
+    /// timed out.
     #[test]
-    fn classify_no_text_is_other() {
-        for offer in TEXT_OFFERS {
+    fn offered_text_that_is_absent_is_an_error() {
+        let err = classify(Probe::Absent, Offer::Text, Probe::Absent).unwrap_err();
+        assert_eq!(format!("{err:#}"), TEXT_READ_FAILED);
+        assert_eq!(format!("{err:?}"), TEXT_READ_FAILED);
+        for files in no_files() {
+            let err = classify(files, Offer::Text, Probe::Absent).unwrap_err();
+            assert_eq!(err.to_string(), TEXT_READ_FAILED);
+        }
+    }
+
+    /// An empty clipboard, as at the start of a session, and a selection whose owner
+    /// cannot be told hold no text.
+    #[test]
+    fn unknown_offer_without_owner_is_other() {
+        for offer in UNOWNED_OFFERS {
             for files in no_files() {
                 assert_eq!(
                     classify(files, offer, Probe::Absent).unwrap(),
                     Content::Other
                 );
             }
+        }
+    }
+
+    /// An owner that did not list its targets and did not deliver text.
+    #[test]
+    fn unknown_offer_with_owner_is_an_error() {
+        for files in no_files() {
+            let err = classify(files, Offer::Unknown(Owned::Yes), Probe::Absent).unwrap_err();
+            assert_eq!(format!("{err:#}"), TEXT_READ_FAILED);
         }
     }
 
@@ -628,12 +682,18 @@ mod tests {
             let cases = [
                 (text("x"), Content::Text("x".into())),
                 (text(""), Content::Other),
-                (Probe::Absent, Content::Other),
             ];
             for (t, expected) in cases {
                 assert_eq!(classify(Probe::Failed, offer, t).unwrap(), expected);
             }
             assert!(classify(Probe::Failed, offer, Probe::Failed).is_err());
+        }
+        for offer in OWNED_TEXT_OFFERS {
+            assert!(classify(Probe::Failed, offer, Probe::Absent).is_err());
+        }
+        for offer in UNOWNED_OFFERS {
+            let c = classify(Probe::Failed, offer, Probe::Absent).unwrap();
+            assert_eq!(c, Content::Other);
         }
     }
 

@@ -1,7 +1,7 @@
 ---
 id: "0041"
 title: Treat a text read that times out as a failure
-status: todo
+status: done
 depends_on: ["0015", "0031"]
 ---
 

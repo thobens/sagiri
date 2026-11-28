@@ -20,7 +20,7 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME, NONE};
 
-use super::{Offer, Owner, Selection};
+use super::{Offer, Owned, Owner, Selection};
 
 /// The targets arboard asks for when it reads text. An owner that lists one of them
 /// offers text.
@@ -40,15 +40,15 @@ const PROPERTY: &[u8] = b"SAGIRI_TARGETS";
 /// that does not answer `TARGETS` at all.
 const TIMEOUT: Duration = Duration::from_secs(1);
 
-/// What the owner of `selection` offers. `Offer::Unknown` unless arboard is certain to use
-/// X11, that is unless `WAYLAND_DISPLAY` is unset (arboard tries Wayland whenever it is
-/// set, even when empty), and whenever the query fails, the selection has no owner or the
-/// owner does not answer.
+/// What the owner of `selection` offers. `Offer::Unknown` whenever the query fails, the
+/// selection has no owner or the owner does not answer. `Owned::NotKnown` unless arboard
+/// is certain to use X11, that is unless `WAYLAND_DISPLAY` is unset (arboard tries Wayland
+/// whenever it is set, even when empty), and where the owner cannot be asked for.
 pub fn offer(selection: Selection) -> Offer {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        return Offer::Unknown;
+        return Offer::Unknown(Owned::NotKnown);
     }
-    query(selection).unwrap_or(Offer::Unknown)
+    query(selection)
 }
 
 /// The window that owns `selection`. `None` if `WAYLAND_DISPLAY` is set (as for `offer`),
@@ -59,7 +59,7 @@ pub fn owner(selection: Selection) -> Option<Owner> {
     }
     let (conn, _) = RustConnection::connect(None).ok()?;
     let selection_atom = selection_atom(&conn, selection)?;
-    owner_window(&conn, selection_atom).map(Owner)
+    owner_window(&conn, selection_atom)?.map(Owner)
 }
 
 /// `Offer::Text` if `listed` contains one of `text`, otherwise `Offer::NoText`.
@@ -85,28 +85,44 @@ fn selection_atom(conn: &RustConnection, selection: Selection) -> Option<Atom> {
     }
 }
 
-/// The owner of `selection`, or `None` if the request fails or there is no owner.
-fn owner_window(conn: &RustConnection, selection: Atom) -> Option<Window> {
+/// The owner of `selection`: `Some(None)` if there is none, `None` if the request fails.
+fn owner_window(conn: &RustConnection, selection: Atom) -> Option<Option<Window>> {
     let owner = conn
         .get_selection_owner(selection)
         .ok()?
         .reply()
         .ok()?
         .owner;
-    (owner != NONE).then_some(owner)
+    Some((owner != NONE).then_some(owner))
 }
 
-/// `None` stands for every case that ends in `Offer::Unknown`.
-fn query(selection: Selection) -> Option<Offer> {
-    let (conn, screen) = RustConnection::connect(None).ok()?;
+/// Asks for the owner, then for its targets. Once the selection is known to have an
+/// owner, every failure is `Offer::Unknown(Owned::Yes)`.
+fn query(selection: Selection) -> Offer {
+    let Ok((conn, screen)) = RustConnection::connect(None) else {
+        return Offer::Unknown(Owned::NotKnown);
+    };
+    let Some(selection_atom) = selection_atom(&conn, selection) else {
+        return Offer::Unknown(Owned::NotKnown);
+    };
+    match owner_window(&conn, selection_atom) {
+        None => Offer::Unknown(Owned::NotKnown),
+        Some(None) => Offer::Unknown(Owned::No),
+        Some(Some(_)) => {
+            list_targets(&conn, screen, selection_atom).unwrap_or(Offer::Unknown(Owned::Yes))
+        }
+    }
+}
+
+/// What the owner of `selection_atom` lists. `None` if a request fails, the owner refuses
+/// or does not answer, or its answer is not understood.
+fn list_targets(conn: &RustConnection, screen: usize, selection_atom: Atom) -> Option<Offer> {
     let root = conn.setup().roots.get(screen)?.root;
-    let selection_atom = selection_atom(&conn, selection)?;
-    owner_window(&conn, selection_atom)?;
-    let targets = intern(&conn, b"TARGETS")?;
-    let property = intern(&conn, PROPERTY)?;
+    let targets = intern(conn, b"TARGETS")?;
+    let property = intern(conn, PROPERTY)?;
     let text = TEXT_TARGETS
         .iter()
-        .map(|name| intern(&conn, name))
+        .map(|name| intern(conn, name))
         .collect::<Option<Vec<Atom>>>()?;
 
     let window = conn.generate_id().ok()?;
@@ -128,7 +144,7 @@ fn query(selection: Selection) -> Option<Offer> {
         .ok()?;
     conn.flush().ok()?;
 
-    if !answered(&conn, window, selection_atom, targets)? {
+    if !answered(conn, window, selection_atom, targets)? {
         return None;
     }
     let reply = conn

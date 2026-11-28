@@ -232,6 +232,10 @@ Rules and limits:
   is used. Session mode prevents accidental pasting and does not protect against other
   programs on the same machine.
 - Copying a part of an already obfuscated text obfuscates that part again.
+- A copied text that cannot be replaced is cleared from the clipboard, and a notification
+  says so. A text that cannot be read in time is cleared and reported like every other
+  failure: the program offers text and does not deliver it within a few seconds. A very
+  large copy from a slow program can end that way.
 - Linux with X11 only. Under Wayland, on macOS, or without `DISPLAY`, `run` exits with
   status 1 and names the reason.
 
