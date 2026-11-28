@@ -32,27 +32,36 @@ fn is_separating_escape(hi: u8, lo: u8) -> bool {
 }
 
 /// Start of the longest valid local part that ends at `end`, as a byte offset into `text`.
-/// `None` if there is none.
+/// `None` if there is none, or if it would start before `floor`, the end of the previous
+/// address.
 ///
-/// The local part does not reach back across a separating escape
-/// ([`is_separating_escape`]); it starts after the last one.
-fn local_start(text: &str, end: usize) -> Option<usize> {
-    let mut run_start = text[..end]
+/// Only to keep apart from the previous address does the local part start after a
+/// separating escape ([`is_separating_escape`]): the last one at or after `floor`. An
+/// address on its own keeps every escape in its run (`x%20jane@acme.com`).
+fn local_start(text: &str, end: usize, floor: usize) -> Option<usize> {
+    let run_start = text[..end]
         .char_indices()
         .rev()
         .take_while(|&(_, c)| is_local_char(c))
         .last()
         .map_or(end, |(i, _)| i);
+    if let Some(start) = local_from(text, run_start, end, false).filter(|&s| s >= floor) {
+        return Some(start);
+    }
+    if run_start >= floor {
+        return None;
+    }
     // The run is ASCII, so every byte offset in it is a character boundary.
     let bytes = text.as_bytes();
-    let mut after_escape = false;
-    for i in (run_start..end.saturating_sub(2)).rev() {
-        if bytes[i] == b'%' && is_separating_escape(bytes[i + 1], bytes[i + 2]) {
-            run_start = i + 3;
-            after_escape = true;
-            break;
-        }
-    }
+    (floor..end.saturating_sub(2))
+        .rev()
+        .find(|&i| bytes[i] == b'%' && is_separating_escape(bytes[i + 1], bytes[i + 2]))
+        .and_then(|i| local_from(text, i + 3, end, true))
+}
+
+/// The local part in the run `text[run_start..end]`. `after_escape`: the run starts right
+/// after a separating escape, which is a boundary.
+fn local_from(text: &str, run_start: usize, end: usize, after_escape: bool) -> Option<usize> {
     let run = &text[run_start..end];
     // Everything up to the last `..` is out, then leading dots.
     let skip = run.rfind("..").map_or(0, |i| i + 2);
@@ -91,8 +100,9 @@ fn separators(text: &str) -> impl Iterator<Item = (usize, &'static str)> + '_ {
 /// The separator is `@` or its percent escape `%40`. The replacement keeps the separator
 /// as written; the canonical form has `@`, so both spellings of an address get one
 /// replacement, and an exact allow entry for the address keeps both (see
-/// [`Allowlist::matches`](crate::config::Allowlist::matches)). The local part starts
-/// after a percent escape of a character that cannot be in it, such as `%2C` or `%20`.
+/// [`Allowlist::matches`](crate::config::Allowlist::matches)). Between two addresses, the
+/// local part of the second starts after a percent escape of a character that cannot be
+/// in it, such as `%2C` or `%20`, so `a%40x.com%2Cb%40y.com` is two addresses.
 pub struct EmailRule;
 
 impl Rule for EmailRule {
@@ -104,24 +114,23 @@ impl Rule for EmailRule {
         let mut out = Vec::new();
         let mut last_end = 0;
         for (at, sep) in separators(text) {
-            let Some(start) = local_start(text, at) else {
+            let Some(start) = local_start(text, at, last_end) else {
                 continue;
             };
-            if start < last_end {
-                continue;
-            }
             let Some(m) = DOMAIN.find(&text[at + sep.len()..]) else {
                 continue;
             };
             let domain = m.as_str();
             let end = at + sep.len() + domain.len();
-            // `a%40b.com@c.org` is one address whose local part holds an escape.
-            if sep == ENCODED_AT
-                && text[end..]
-                    .trim_start_matches(is_local_char)
-                    .starts_with('@')
-            {
-                continue;
+            // `a%40b.com@c.org` is one address whose local part holds an escape: the local
+            // part of the later `@` address would reach back before `end`.
+            if sep == ENCODED_AT {
+                let rest = text[end..].trim_start_matches(is_local_char);
+                if rest.starts_with('@')
+                    && local_start(text, text.len() - rest.len(), end).is_none()
+                {
+                    continue;
+                }
             }
             let last = domain.rsplit('.').next().unwrap_or(domain);
             if domain.len() > hostname::MAX_NAME_LEN
@@ -331,20 +340,42 @@ mod tests {
         );
         assert_eq!(found("a@x.com%2Cb@y.com"), ["a@x.com", "b@y.com"]);
         assert_eq!(found("a@x.com%2cb@y.com"), ["a@x.com", "b@y.com"]);
+        assert_eq!(
+            found("jane%40acme-corp.com%2Cbob@acme-corp.com"),
+            ["jane%40acme-corp.com", "bob@acme-corp.com"]
+        );
+        assert_eq!(
+            found("jane@acme-corp.com%2Cbob%40acme-corp.com"),
+            ["jane@acme-corp.com", "bob%40acme-corp.com"]
+        );
         for esc in [
             "%20", "%3B", "%3C", "%3E", "%22", "%2C", "%0A", "%5B", "%5D",
         ] {
-            let text = format!("x{esc}jane%40acme.com");
-            assert_eq!(found(&text), ["jane%40acme.com"], "{text}");
-            let text = format!("x{esc}jane@acme.com");
-            assert_eq!(found(&text), ["jane@acme.com"], "{text}");
+            let text = format!("a@x.com{esc}jane%40acme.com");
+            assert_eq!(found(&text), ["a@x.com", "jane%40acme.com"], "{text}");
+            let text = format!("a%40x.com{esc}jane@acme.com");
+            assert_eq!(found(&text), ["a%40x.com", "jane@acme.com"], "{text}");
         }
-        // Escapes of characters that may be in a local part stay in it.
-        for text in ["a%2Bb@acme.com", "a%2Eb@acme.com", "p%25q@acme.com"] {
+        // Nothing left after the escape: the second address is not found.
+        assert_eq!(found("a@x.com%2C@acme.com"), ["a@x.com"]);
+    }
+
+    #[test]
+    fn lone_address_keeps_its_escapes() {
+        // On its own, an address keeps the range it had before escapes were boundaries.
+        for text in [
+            "x%20jane@acme.com",
+            "jane%2C@acme-corp.com",
+            "a%2Bb@acme.com",
+            "a%2Eb@acme.com",
+            "p%25q@acme.com",
+        ] {
             assert_eq!(found(text), [text], "{text}");
         }
-        // Nothing left after the escape.
-        assert!(found("x%2C@acme.com").is_empty());
+        assert_eq!(
+            found("?to=John%20Doe%20%3Cjohn@acme-corp.com%3E"),
+            ["John%20Doe%20%3Cjohn@acme-corp.com"]
+        );
     }
 
     #[test]

@@ -211,7 +211,7 @@ pub fn pseudonymize_v6(addr: Ipv6Addr, p: &Pseudonymizer) -> Ipv6Addr {
 /// A percent escape directly before an address is a boundary, so the address in
 /// `%2F192.0.2.10` is found. When the escape's last digits and the text after it are an
 /// address together, that longer match wins and the address after the escape is not
-/// reported: `%201.2.3.4` reports `201.2.3.4`, while `%2010.0.0.1` reports `10.0.0.1`.
+/// reported: `%203.0.113.5` reports `203.0.113.5`, while `%2010.0.0.1` reports `10.0.0.1`.
 /// Reported ranges never overlap.
 pub struct Ipv4Rule;
 
@@ -228,7 +228,7 @@ impl Rule for Ipv4Rule {
             .collect();
         // The hex digits of an escape can run into the address (`%2010.0.0.1`), so the
         // address after each escape is a candidate of its own. It is used only where no
-        // address was found: the whole run wins when it is an address (`%201.2.3.4`).
+        // address was found: the whole run wins when it is an address (`%203.0.113.5`).
         let after_escapes: Vec<Range<usize>> = escape_ends(text)
             .filter_map(|at| V4_AT_START.find(&text[at..]).map(|m| at..at + m.end()))
             .filter(|r| v4_at(text, r.start, r.end, true))
@@ -414,8 +414,8 @@ mod tests {
         assert_eq!(found("a%2010.0.0.1"), ["10.0.0.1"]);
         assert_eq!(found("p=10.0.0.5%2C10.0.0.6"), ["10.0.0.5", "10.0.0.6"]);
         // The whole run wins when it is an address itself.
-        assert_eq!(found("%201.2.3.4"), ["201.2.3.4"]);
-        assert_eq!(detect_all("%201.2.3.4"), ["201.2.3.4"]);
+        assert_eq!(found("%203.0.113.5"), ["203.0.113.5"]);
+        assert_eq!(detect_all("%203.0.113.5"), ["203.0.113.5"]);
         assert_eq!(found("%2001:db8::1"), ["2001:db8::1"]);
         assert_eq!(found("100%2001:db8::1"), ["2001:db8::1"]);
         assert_eq!(found("%20ab::1"), ["20ab::1"]);

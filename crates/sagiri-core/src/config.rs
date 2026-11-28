@@ -829,6 +829,15 @@ phone = false
         assert!(exact.matches("2001:DB8:0:0:0:0:0:1"));
         assert!(!exact.matches("10.0.0.2"));
 
+        // `%40` counts as `@` only in a value without `@`, and only the last one.
+        let addr = list(&["jane@acme.com", "a@b.com@c.org", "a%40b@c.com"]);
+        assert!(addr.matches("Jane%40acme.com"));
+        assert!(!addr.matches("jane%2540acme.com"));
+        assert!(!addr.matches("a%40b.com@c.org"));
+        assert!(addr.matches("a%40b%40c.com"));
+        assert!(!list(&["a@b%40c.com"]).matches("a%40b%40c.com"));
+        assert!(!list(&["a@b@c.com"]).matches("a%40b%40c.com"));
+
         let wild = list(&["*.github.com"]);
         assert!(wild.matches("api.github.com"));
         assert!(wild.matches("a.b.github.com"));
