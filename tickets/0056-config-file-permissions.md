@@ -1,7 +1,7 @@
 ---
 id: "0056"
 title: Warn about a config file that group or others can read
-status: todo
+status: done
 depends_on: ["0012"]
 ---
 

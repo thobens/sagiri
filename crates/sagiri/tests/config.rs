@@ -204,3 +204,62 @@ fn works_without_home_when_no_config_is_given() {
     );
     assert_ne!(o, "ip 198.51.100.7\n");
 }
+
+fn config_with_mode(dir: &Path, content: &str, mode: u32) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let cfg = dir.join("c.toml");
+    fs::write(&cfg, content).unwrap();
+    fs::set_permissions(&cfg, fs::Permissions::from_mode(mode)).unwrap();
+    cfg
+}
+
+#[test]
+fn readable_config_with_terms_warns() {
+    let dir = TempDir::new().unwrap();
+    let cfg = config_with_mode(dir.path(), "terms = [\"Project Falcon\"]\n", 0o644);
+    let o = sagiri(dir.path())
+        .arg("--config")
+        .arg(&cfg)
+        .write_stdin("about Project Falcon\n")
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let stdout = String::from_utf8(o.stdout).unwrap();
+    assert!(
+        stdout.starts_with("about ") && !stdout.contains("Falcon"),
+        "{stdout}"
+    );
+    let stderr = String::from_utf8(o.stderr).unwrap();
+    assert!(stderr.contains(cfg.to_str().unwrap()), "{stderr}");
+    assert!(stderr.contains("0600"), "{stderr}");
+    assert!(!stderr.contains("Falcon"), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+}
+
+#[test]
+fn private_config_with_terms_is_silent() {
+    let dir = TempDir::new().unwrap();
+    let cfg = config_with_mode(dir.path(), "terms = [\"Project Falcon\"]\n", 0o600);
+    sagiri(dir.path())
+        .arg("--config")
+        .arg(&cfg)
+        .write_stdin("about Project Falcon\n")
+        .assert()
+        .success()
+        .stderr("");
+}
+
+#[test]
+fn readable_config_without_terms_is_silent() {
+    let dir = TempDir::new().unwrap();
+    let cfg = config_with_mode(dir.path(), "allow = [\"198.51.100.7\"]\n", 0o644);
+    sagiri(dir.path())
+        .arg("--config")
+        .arg(&cfg)
+        .write_stdin("ip 198.51.100.7\n")
+        .assert()
+        .success()
+        .stdout("ip 198.51.100.7\n")
+        .stderr("");
+}

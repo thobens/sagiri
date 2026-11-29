@@ -36,7 +36,13 @@ pub fn load(opts: &Options) -> anyhow::Result<Loaded> {
     let path = resolve_path(opts.key_file.as_deref(), &|k| std::env::var_os(k))
         .context("cannot locate the key file")?;
     let config = match config::resolve_path(opts.config.as_deref(), &|k| std::env::var_os(k))? {
-        Some(p) => Config::load(&p)?,
+        Some(p) => {
+            let config = Config::load(&p)?;
+            if let Some(line) = mode_warning(&p, &config) {
+                eprintln!("{line}");
+            }
+            config
+        }
         None => Config::default(),
     };
     let key = Key::load_or_create(&path)?;
@@ -50,6 +56,25 @@ pub fn load(opts: &Options) -> anyhow::Result<Loaded> {
     let engine =
         Engine::new(Pseudonymizer::new(&key), rules).with_allowlist(Allowlist::new(&config.allow)?);
     Ok(Loaded { engine, config })
+}
+
+/// The warning for a config file with terms that group or others can access, if any.
+///
+/// Checked right after the file was read. The line names the path and nothing from the
+/// file. A file without terms, or one whose mode cannot be read, gives no warning.
+fn mode_warning(path: &Path, config: &Config) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    if config.terms.is_empty() {
+        return None;
+    }
+    let mode = std::fs::metadata(path).ok()?.permissions().mode();
+    (mode & 0o077 != 0).then(|| {
+        format!(
+            "sagiri: warning: config file {} holds terms and group or others can read it; \
+             it should have mode 0600",
+            path.display()
+        )
+    })
 }
 
 /// Moves the key file to the newest scheme, on the explicit request of the user.
@@ -108,6 +133,28 @@ mod tests {
             build_engine(&opts).unwrap().obfuscate("10.1.2.3"),
             "10.154.112.225"
         );
+    }
+
+    #[test]
+    fn mode_warning_needs_terms_and_access_by_others() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "terms = [\"Project Falcon\"]\n").unwrap();
+        let with_terms = Config::load(&path).unwrap();
+        let without_terms = Config::default();
+        for (mode, warns) in [(0o600, false), (0o400, false), (0o640, true), (0o604, true)] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            let line = mode_warning(&path, &with_terms);
+            assert_eq!(line.is_some(), warns, "{mode:o}");
+            if let Some(line) = line {
+                assert!(!line.contains('\n'));
+                assert!(line.contains(path.to_str().unwrap()));
+                assert!(line.contains("0600"));
+                assert!(!line.contains("Falcon"));
+            }
+            assert_eq!(mode_warning(&path, &without_terms), None, "{mode:o}");
+        }
     }
 
     #[test]
