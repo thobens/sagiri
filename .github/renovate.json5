@@ -15,7 +15,9 @@
   // Cargo.toml files and Cargo.lock, the pinned actions in the workflows, the custom
   // manager of the preset above, and the Rust version in `channel` of
   // rust-toolchain.toml (the built-in manager `rust-toolchain`; its datasource carries
-  // release dates, so the waiting period applies). Nothing else is managed.
+  // release dates, so the waiting period applies). A toolchain update that brings a new
+  // Unicode version fails the test `unicode_version_is_recorded` and waits for a person.
+  // Nothing else is managed.
   enabledManagers: ['cargo', 'github-actions', 'custom.regex', 'rust-toolchain'],
   // Raise the version in Cargo.toml together with Cargo.lock, so that Cargo.toml always
   // names a version that was tested.
@@ -78,7 +80,9 @@
     // Only adds a note to the pull request body. Both crates must stay at the version
     // that another dependency already brings in (tickets/README.md). The two automerge rules
     // still apply to them: their patch updates are merged automatically, so in practice
-    // the note is read on the 0.x minor and major updates, which a person merges.
+    // the note is read on the 0.x minor and major updates, which a person merges. The note
+    // is not the only guard: scripts/check-deps.sh, part of scripts/check.sh, fails any
+    // pull request that brings in a second version, automerged ones included.
     {
       matchPackageNames: ['x11rb', 'signal-hook'],
       prBodyNotes: [

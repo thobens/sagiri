@@ -205,6 +205,14 @@ Adversaries: A5, A7.
   hostname under a suffix whose status in the list changed may get a different
   replacement for the same key. That is the one exception to "the same key gives the same
   replacements in every version".
+- The toolchain is pinned in `rust-toolchain.toml` and updated by Renovate. A Rust
+  release with a new Unicode version can change the `char` classes the rules use at
+  every boundary, and with that what is detected. The test `unicode_version_is_recorded`
+  fails on such an update, so a person merges it.
+- `scripts/check-deps.sh`, part of `scripts/check.sh`, fails when `x11rb` has
+  `allow-unsafe-code`, when `x11rb` or `signal-hook` appears twice, when `rand` is a
+  normal dependency of `sagiri-core`, or when `sagiri` depends, as a normal or a build
+  dependency, on a crate of its HTTP, TLS, DNS and async deny list. The deny list is not a proof of "no connection".
 
 Adversary: A7.
 

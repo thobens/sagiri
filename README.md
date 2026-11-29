@@ -665,12 +665,12 @@ of every target named in `Cargo.lock` once, and then `scripts/check-deps.sh`. Th
 reads the dependency tree offline (`cargo tree --locked --offline`) and exits 1, naming
 the crate, if `x11rb` has its feature `allow-unsafe-code`, if `x11rb` or `signal-hook`
 appears in more than one version, if `rand` is a normal dependency of `sagiri-core`, or if
-`sagiri` depends on a crate of the deny list in the script: crates for HTTP, TLS, DNS and
-async runtimes such as `reqwest`, `rustls` and `tokio`. Cargo unifies features across the
-tree, so a dependency update could turn one of these on without any test failing. The deny
-list catches the common crates; it does not prove that Sagiri opens no connection. The
-compiler is pinned too: `rust-toolchain.toml` names a Rust version, which rustup installs
-on first use.
+`sagiri` depends, directly or through a build dependency, on a crate of the deny list in
+the script: crates for HTTP, TLS, DNS and async runtimes such as `reqwest`, `rustls` and
+`tokio`. Cargo unifies features across the tree, so a dependency update could turn one of
+these on without any test failing. The deny list catches the common crates; it does not
+prove that Sagiri opens no connection. The compiler is pinned too: `rust-toolchain.toml`
+names a Rust version, which rustup installs on first use.
 
 `scripts/x11-test.sh` runs the X11 integration tests of session mode on Linux. They start
 the real `sagiri-session` against a virtual X server and check clipboard replacement, the
@@ -768,14 +768,21 @@ update of `psl`, which carries the list, can change which names are detected and
 the kept suffix of a hostname begins. Updates of `psl` and `psl-types` are therefore merged
 by a person, even patch updates; their pull requests carry a note saying so, and the
 release notes mention a list update. The test `psl_version_is_recorded` fails on every new
-version of `psl` until the person who merges records it. A pull request with a failing
+version of `psl` until the person who merges records it. A toolchain update can change
+detection as well: the rules use the letter and digit classes of `std`, whose tables
+follow one Unicode version. The test `unicode_version_is_recorded` fails on every Rust
+release that brings a new Unicode version, so a person checks such an update, mentions it
+in the release notes and records the new version; a release that leaves Unicode alone is
+merged like any other update. A pull request with a failing
 check is not merged automatically and stays open for a person. Such a pull request is
 never fixed by changing a golden vector.
 
 A version in `Cargo.toml` is raised together with `Cargo.lock`. Lock file maintenance is
 off. The Dependency Dashboard issue lists the updates that are waiting for their seven
 days. The pull requests for `x11rb` and `signal-hook` carry a note: `cargo tree -p sagiri
--i <crate>` must show one version after the update.
+-i <crate>` must show one version after the update. The note is not the only guard:
+`scripts/check-deps.sh`, part of `scripts/check.sh`, fails any pull request that brings in
+a second version of either crate, so an automerged one cannot be merged either.
 
 ## More
 

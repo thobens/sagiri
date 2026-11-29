@@ -65,7 +65,8 @@ if grep -qx rand <<<"$core_names"; then
     fail "rand is a normal dependency of sagiri-core"
 fi
 
-sagiri_names="$(names -p sagiri -e normal --target all)"
+# Build dependencies count too: a build script that downloads is a connection as well.
+sagiri_names="$(names -p sagiri -e normal,build --target all)"
 for crate in "${deny[@]}"; do
     if grep -qx -- "$crate" <<<"$sagiri_names"; then
         fail "$crate is a dependency of sagiri (deny list in scripts/check-deps.sh)"
