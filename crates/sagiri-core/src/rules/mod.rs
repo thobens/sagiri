@@ -38,7 +38,9 @@ pub(crate) fn group_space_len(text: &str, at: usize) -> usize {
 #[cfg(test)]
 pub(crate) mod test_support {
     /// The group spaces other than the ASCII space.
-    pub(crate) const NO_BREAK_SPACES: [char; 2] = ['\u{a0}', '\u{202f}'];
+    pub(crate) fn no_break_spaces() -> impl Iterator<Item = char> {
+        super::GROUP_SPACES.into_iter().filter(|&c| c != ' ')
+    }
 
     const PREFIX: &str = "copied:\u{a0}";
     const SUFFIX: &str = "\u{a0}end";
@@ -59,7 +61,7 @@ pub(crate) mod test_support {
         engine: &crate::engine::Engine,
         number: &str,
     ) {
-        for space in NO_BREAK_SPACES {
+        for space in no_break_spaces() {
             let (text, range) = spaced_with(number, space);
             let at = format!("U+{:04X}", u32::from(space));
             assert_eq!(rule.detect(&text), vec![range.clone()], "{at}");
@@ -78,7 +80,7 @@ pub(crate) mod test_support {
     ) {
         let plain = engine.obfuscate(number);
         assert_ne!(plain, number);
-        for space in NO_BREAK_SPACES {
+        for space in no_break_spaces() {
             let n = number.replace(' ', &space.to_string());
             let out = engine.obfuscate(&n);
             let at = format!("U+{:04X}", u32::from(space));
@@ -91,7 +93,7 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{NO_BREAK_SPACES, spaced_with};
+    use super::test_support::{no_break_spaces, spaced_with};
     use super::*;
     use crate::engine::Engine;
     use crate::key::Key;
@@ -109,14 +111,14 @@ mod tests {
             ("4111 1111 1111 1111", Kind::PaymentCard),
             ("DE89 3704 0044 0532 0130 00", Kind::Iban),
         ] {
-            for space in NO_BREAK_SPACES {
+            let plain = engine.obfuscate(number);
+            for space in no_break_spaces() {
                 let (text, range) = spaced_with(number, space);
                 let f = engine.analyze(&text);
                 assert_eq!(f.len(), 1, "{kind:?} U+{:04X}", u32::from(space));
                 assert_eq!(f[0].kind, kind);
                 assert_eq!(f[0].span, range);
                 // Same replacement as with ASCII spaces, separators as written.
-                let plain = engine.obfuscate(number);
                 let (expected, _) = spaced_with(&plain, space);
                 assert_eq!(engine.obfuscate(&text), expected);
             }
