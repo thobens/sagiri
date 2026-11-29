@@ -367,8 +367,10 @@ before, or no longer.
   `x.build.acme-corp.com`, and `Falcon` stays. A key under `sagiri/v2` replaces the whole
   term, and the part of the name before it (`x.`) keeps only its shape: its letters and
   digits are replaced one by one, also those of a URL's scheme, a suffix or an IP address
-  (`192.0.2.10 Falcon` with the term `10 Falcon` keeps the number of digits of `192.0.2.`).
-  That part gets its own replacement, not the one the same text gets elsewhere.
+  (`192.0.2.10 Falcon` with the term `10 Falcon` keeps the number of digits of `192.0.2.`;
+  `2001:db8:abcd::1 Falcon` with the term `1 Falcon` gives `9859:nu7:noro::5 Bemuli`, which
+  keeps which positions of `2001:db8:abcd::` hold a digit or a letter and where `::` is,
+  and is no valid address). That part gets its own replacement, not the one the same text gets elsewhere.
   `sagiri --upgrade-scheme` moves the key.
 - **Terms that overlap each other.** Where two terms overlap, the one that starts first
   wins, and the other is not replaced as a term. With the terms `build.acme-corp.com` and

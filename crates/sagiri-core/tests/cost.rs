@@ -156,7 +156,7 @@ fn worst_case_inputs_finish_under_v2() {
 }
 
 /// Terms that cross the end of other values, so that the engine cuts those values and
-/// searches the part before the term again (ticket 0077).
+/// mimics the part before the term (ticket 0077).
 #[test]
 fn terms_crossing_values_finish_under_v2() {
     let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);

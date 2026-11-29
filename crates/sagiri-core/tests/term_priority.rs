@@ -111,16 +111,19 @@ fn cut_part_keeps_no_more_than_the_value() {
         "Project Falcon",
         "10 Falcon",
         "1111 Falcon",
+        "1 Falcon",
     ];
     let e = engine_with(Scheme::V2, &terms);
     let cases = [
-        // (text, term, at, output, labels of the original that the output must not keep)
+        // (text, term, at, output, parts of the original that the output must not keep,
+        // kind of the finding of the part)
         (
             "x.build.acme-corp.com Falcon",
             "acme-corp.com Falcon",
             8,
             "u.amoba.asin-fipo.afe Onegal",
             &["build"][..],
+            Kind::Hostname,
         ),
         (
             "secret-project.co.uk.acme-corp.com Falcon",
@@ -128,6 +131,7 @@ fn cut_part_keeps_no_more_than_the_value() {
             21,
             "esukeg-nineben.od.fe.asin-fipo.afe Onegal",
             &["secret", "project", ".co.", ".uk."][..],
+            Kind::Hostname,
         ),
         (
             "https://payroll.dev.acme-corp.com Falcon",
@@ -135,6 +139,7 @@ fn cut_part_keeps_no_more_than_the_value() {
             20,
             "vovum://soranal.abi.asin-fipo.afe Onegal",
             &["payroll", ".dev."][..],
+            Kind::Url,
         ),
         // A URL is mimicked as a whole, its scheme included.
         (
@@ -143,6 +148,7 @@ fn cut_part_keeps_no_more_than_the_value() {
             35,
             "bizot://beso:be@itin.efik-zezi.egi/Zemoseb Nimili",
             &["https", "jane", "wiki", "acme", "corp", ".com"][..],
+            Kind::Url,
         ),
         // The number of digits of each part of an address before the term stays.
         (
@@ -151,6 +157,7 @@ fn cut_part_keeps_no_more_than_the_value() {
             8,
             "693.8.2.25 Goloto",
             &["192.0.2."][..],
+            Kind::Ipv4,
         ),
         // A card number keeps its grouping, not its brand prefix.
         (
@@ -159,9 +166,19 @@ fn cut_part_keeps_no_more_than_the_value() {
             15,
             "7416 9315 9037 8693 Arosal",
             &["4111"][..],
+            Kind::PaymentCard,
+        ),
+        // An IPv6 part keeps which positions hold a digit or a letter and where `::` is.
+        (
+            "2001:db8:abcd::1 Falcon",
+            "1 Falcon",
+            15,
+            "9859:nu7:noro::5 Bemuli",
+            &["2001", "db8", "abcd"][..],
+            Kind::Ipv6,
         ),
     ];
-    for (text, term, at, want, gone) in cases {
+    for (text, term, at, want, gone, kind) in cases {
         assert_term_replaced(&e, text, term, at);
         let out = e.obfuscate(text);
         assert_eq!(out, want, "{text}");
@@ -172,6 +189,7 @@ fn cut_part_keeps_no_more_than_the_value() {
         let findings = e.analyze(text);
         assert_eq!(findings.len(), 2, "{text}");
         assert_eq!(findings[0].span, 0..at, "{text}");
+        assert_eq!(findings[0].kind, kind, "{text}");
     }
 }
 

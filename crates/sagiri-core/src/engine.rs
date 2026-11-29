@@ -352,6 +352,9 @@ fn order(c: &Candidate) -> (usize, Reverse<usize>, usize) {
 
 /// The start of the term in `terms` (sorted, without overlaps) that starts inside
 /// `range` and ends after it, if there is one.
+///
+/// A binary search per candidate, so resolution takes O(n log n) in the number of
+/// candidates, the same order as the sort before it, not strictly linear.
 fn crossing_term(terms: &[Range<usize>], range: &Range<usize>) -> Option<usize> {
     let i = terms.partition_point(|t| t.start < range.end);
     let t = terms[..i].last()?;
