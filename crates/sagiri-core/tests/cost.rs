@@ -142,6 +142,21 @@ fn worst_case_inputs_finish_under_v2() {
             build("", "a.com_", "a"),
             Some("a.com_a.com_"),
         ),
+        (
+            "ambiguous domains under wildcard entries",
+            build("", "ab.cd.run.app_", "a"),
+            None,
+        ),
+        (
+            "wildcard labels with digits before underscores",
+            build("", "a1.cd.run.app_", "a"),
+            None,
+        ),
+        (
+            "names under wildcard entries",
+            build("", "ec2-1.run.app_", "a"),
+            Some("ec2-1.run.app_ec2-1.run.app_"),
+        ),
     ];
     for (name, text, replaced) in cases {
         let t = Instant::now();

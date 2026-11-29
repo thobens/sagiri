@@ -365,14 +365,24 @@ fn is_wildcard_parent(parent: &str) -> bool {
     psl::suffix(probe.as_bytes()).is_some_and(|s| s.is_known() && s.as_bytes().len() == probe.len())
 }
 
+/// True for a label that a name in code cannot hold, or rarely does: one with a `-` or a
+/// digit.
+fn has_dash_or_digit(label: &str) -> bool {
+    label.bytes().any(|b| b == b'-' || b.is_ascii_digit())
+}
+
 /// True if the public suffix of the lower-case, trailing-dot-free name `lower` is matched
-/// by a wildcard entry with at least two labels right of the `*` (`*.run.app`), such as
-/// `ec2-198-51-100-7.run.app`. Such a name is unlikely to be code, so from `sagiri/v2` on
-/// it is reported also under an ambiguous top-level domain.
+/// by a wildcard entry with at least two labels right of the `*` (`*.run.app`) and the
+/// label that the `*` matches holds a `-` or a digit, such as `ec2-198-51-100-7.run.app`
+/// or `my-svc-4f2a.run.app`. Such a name is unlikely to be code, so from `sagiri/v2` on it
+/// is reported also under an ambiguous top-level domain. A name whose wildcard label has
+/// neither (`myapp.run.app`, `steps.build.run`) can be a path in code and is not.
 fn under_multi_label_wildcard(lower: &str) -> bool {
     psl::suffix_str(lower)
         .and_then(|suffix| suffix.split_once('.'))
-        .is_some_and(|(_, parent)| parent.contains('.') && is_wildcard_parent(parent))
+        .is_some_and(|(label, parent)| {
+            has_dash_or_digit(label) && parent.contains('.') && is_wildcard_parent(parent)
+        })
 }
 
 /// The octets of four parts that are each a decimal number from 0 to 255 with one to three
@@ -532,8 +542,8 @@ const CUT_WINDOW: usize = MAX_NAME_LEN + 64;
 
 /// The positions in `text[start..end]`, a candidate, right before the first `_` of a
 /// label, ascending, where the part of the label before the `_` can end a name or a tail
-/// that [`shorten`] drops: it ends in a letter or a digit, and it is no single letter and
-/// no ambiguous top-level domain. The other positions cannot end a name.
+/// that [`shorten`] drops: it ends in a letter or a digit, and [`may_end_a_name`] holds for
+/// the candidate up to it. The other positions cannot end a name.
 fn underscore_cuts(text: &str, start: usize, end: usize) -> Vec<usize> {
     let b = text.as_bytes();
     let mut cuts = Vec::new();
@@ -583,7 +593,11 @@ fn may_end_a_name(chain: &str, last_len: usize) -> bool {
     // Only the end of the chain, a name at most: the candidate is ASCII, and the check
     // stays bounded however long the chain is.
     let tail = &chain[chain.len().saturating_sub(MAX_NAME_LEN)..];
-    under_multi_label_wildcard(&tail.to_ascii_lowercase())
+    // The wildcard label is left of at least two labels and holds a `-` or a digit: a
+    // cheap test before the copy and the lookup.
+    let mut right = tail.rsplitn(3, '.');
+    let head = right.nth(2);
+    head.is_some_and(has_dash_or_digit) && under_multi_label_wildcard(&tail.to_ascii_lowercase())
 }
 
 /// True if `before` ends in `::` after a letter, a digit or `_`.
@@ -1197,8 +1211,9 @@ mod tests {
     }
 
     /// Under `sagiri/v2` a bare name whose suffix a wildcard entry with at least two labels
-    /// matches (`*.run.app`) is found under an ambiguous top-level domain, and its address
-    /// is mapped. Other names under such a domain stay as they are (ticket 0078).
+    /// matches (`*.run.app`), with a `-` or a digit in the label the `*` matches, is found
+    /// under an ambiguous top-level domain, and its address is mapped. Other names under
+    /// such a domain stay as they are (ticket 0078).
     #[test]
     fn wildcard_suffix_under_ambiguous_tld() {
         let rules = || -> Vec<Box<dyn Rule>> { vec![Box::new(HostnameRule), Box::new(Ipv4Rule)] };
@@ -1245,9 +1260,17 @@ mod tests {
             assert_eq!(read_back(&out), mapped_v2(addr), "{name} -> {out}");
             assert!(out.ends_with(&format!(".{kept}")), "{name} -> {out}");
         }
-        // A wildcard label without an address is a public suffix and is kept.
-        assert_eq!(e.obfuscate("web.run.app"), "web.run.app");
-        // Names under an ambiguous top-level domain that no such entry matches.
+        // The leading-label notation: the `*` matches the digits `7`.
+        assert_eq!(found_v2("198.51.100.7.run.app"), ["198.51.100.7.run.app"]);
+        // A wildcard label with a `-` and no address is found, but it is a public suffix
+        // and kept; a name below it is replaced.
+        assert_eq!(found_v2("my-svc-4f2a.run.app"), ["my-svc-4f2a.run.app"]);
+        assert_eq!(e.obfuscate("my-svc-4f2a.run.app"), "my-svc-4f2a.run.app");
+        let below = e.obfuscate("www.my-svc-4f2a.run.app");
+        assert!(below.ends_with(".my-svc-4f2a.run.app"), "{below}");
+        assert!(!below.starts_with("www."), "{below}");
+        // Names under an ambiguous top-level domain that no such entry matches, or whose
+        // wildcard label has neither a `-` nor a digit: code.
         for text in [
             "main.rs",
             "index.app",
@@ -1255,6 +1278,22 @@ mod tests {
             "api.acme-corp.dev",
             "run.app",
             "ec2-198-51-100-7.acme-corp.app",
+            "web.run.app",
+            "myapp.run.app",
+            "www.myapp.run.app",
+            "a.b.c.run.app",
+            "const fn = this.steps.build.run;",
+            "handler = self.jobs.migration.run",
+            "x = ctx.pipeline.build.run",
+            "cfg.services.database.run = true",
+            "if (opts.self.code.run) {}",
+            "self.tasks.build.run_once",
+            "self.a.code.run_id = 1",
+            "foo.bar.gateway.dev",
+            "self.code.run",
+            "task.migration.run()",
+            "this.build.run.bind(this)",
+            "ns::my_x.build.run",
         ] {
             assert!(found_v2(text).is_empty(), "{text}: {:?}", found_v2(text));
             assert_eq!(e.obfuscate(text), text);
