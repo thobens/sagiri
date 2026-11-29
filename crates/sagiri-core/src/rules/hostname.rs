@@ -211,8 +211,9 @@ fn has_known_suffix_lower(lower: &str) -> bool {
 /// four numbers joined by `-` inside one label (`ip-192-0-2-10.ec2.internal`). The mapped
 /// octets have their own number of digits. The other labels, and the rest of a label that
 /// holds an address, are replaced as above. An address that the IPv4 rule does not replace
-/// (`127.0.0.1`, or one the allowlist covers) is kept. Under `sagiri/v1` such labels are
-/// replaced as any other label.
+/// (`127.0.0.1`, or one an exact or network entry of the allowlist covers) is kept. Under
+/// `sagiri/v1`, and when the engine runs no IPv4 rule (`[rules] ipv4 = false`), such labels
+/// are replaced as any other label.
 ///
 /// ```
 /// use sagiri_core::key::{Key, Scheme};
@@ -259,8 +260,9 @@ pub fn pseudonymize(host: &str, ctx: &Context<'_>) -> String {
     } else {
         name.len() - suffix_len - 1
     };
-    // From `sagiri/v2` on, labels that spell an IPv4 address get the address mapping.
-    let addresses = ctx.scheme() != Scheme::V1;
+    // From `sagiri/v2` on, labels that spell an IPv4 address get the address mapping, if
+    // the IPv4 rule runs.
+    let addresses = ctx.scheme() != Scheme::V1 && ctx.has_rule(Kind::Ipv4);
     let mut whole = if addresses {
         address_labels(&lower, name[..head_end].split('.').count(), ctx)
     } else {
@@ -588,6 +590,7 @@ mod tests {
     use crate::engine::Engine;
     use crate::key::Key;
     use crate::pseudo::Pseudonymizer;
+    use crate::rules::ip::Ipv4Rule;
 
     fn engine() -> Engine {
         let mut b = [0u8; 32];
@@ -639,9 +642,13 @@ mod tests {
         assert!(b.ends_with(".com") && b != "acme.com");
     }
 
+    /// Under `sagiri/v2`, with the IPv4 rule running as by default.
     fn map_v2(host: &str) -> String {
         let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);
-        let e = Engine::new(Pseudonymizer::new(&key), vec![Box::new(HostnameRule)]);
+        let e = Engine::new(
+            Pseudonymizer::new(&key),
+            vec![Box::new(HostnameRule), Box::new(Ipv4Rule)],
+        );
         pseudonymize(host, &e.context())
     }
 
@@ -715,17 +722,21 @@ mod tests {
     }
 
     /// The address written in `name` in one of the three notations.
-    fn read_back(name: &str) -> Ipv4Addr {
+    fn read_back_or_none(name: &str) -> Option<Ipv4Addr> {
         let labels: Vec<&str> = name.split('.').collect();
         if name.ends_with(".in-addr.arpa") {
-            let mut octets = parse_octets(&labels[..4]).unwrap();
+            let mut octets = labels.get(..4).and_then(parse_octets)?;
             octets.reverse();
-            return Ipv4Addr::from(octets);
+            return Some(Ipv4Addr::from(octets));
         }
         if let Some(octets) = labels.get(..4).and_then(parse_octets) {
-            return Ipv4Addr::from(octets);
+            return Some(Ipv4Addr::from(octets));
         }
-        Ipv4Addr::from(dashed_address(labels[0]).unwrap().1)
+        dashed_address(labels[0]).map(|(_, o)| Ipv4Addr::from(o))
+    }
+
+    fn read_back(name: &str) -> Ipv4Addr {
+        read_back_or_none(name).unwrap()
     }
 
     #[test]
@@ -740,6 +751,7 @@ mod tests {
             ("ip-10-20-30-40.ec2.internal", "10.20.30.40"),
             ("ip-192-0-2-10.eu.compute.internal", "192.0.2.10"),
             ("node-10-20-30-40.acme-corp.com", "10.20.30.40"),
+            ("ip-10-192-255-10-2.ec2.internal", "10.192.255.10"),
             ("10-20-30-40-db.acme-corp.com", "10.20.30.40"),
         ] {
             let out = map_v2(name);
@@ -802,13 +814,71 @@ mod tests {
         assert!(!out.starts_with("ip-"), "{out}");
     }
 
+    fn map_v2_allowing(entries: &[&str], host: &str) -> String {
+        let entries: Vec<String> = entries.iter().map(|e| e.to_string()).collect();
+        let allow = crate::config::Allowlist::new(&entries).unwrap();
+        let e = Engine::new(
+            Pseudonymizer::new(&key_v2()),
+            vec![Box::new(HostnameRule), Box::new(Ipv4Rule)],
+        )
+        .with_allowlist(allow);
+        pseudonymize(host, &e.context())
+    }
+
     #[test]
     fn allowed_address_in_name_is_kept() {
-        let allow = crate::config::Allowlist::new(&["192.0.2.10".to_string()]).unwrap();
-        let e = Engine::new(Pseudonymizer::new(&key_v2()), vec![Box::new(HostnameRule)])
-            .with_allowlist(allow);
-        let out = pseudonymize("192.0.2.10.nip.io", &e.context());
+        let out = map_v2_allowing(&["192.0.2.10"], "192.0.2.10.nip.io");
         assert_eq!(out, format!("192.0.2.10.{}", map_v2("nip.io")));
+        // A network entry covers an address in each notation.
+        for net in ["10.20.0.0/16", "10.20.30.40"] {
+            let out = map_v2_allowing(&[net], "10.20.30.40.nip.io");
+            assert_eq!(out, format!("10.20.30.40.{}", map_v2("nip.io")), "{net}");
+            let out = map_v2_allowing(&[net], "40.30.20.10.in-addr.arpa");
+            assert_eq!(out, "40.30.20.10.in-addr.arpa", "{net}");
+            let out = map_v2_allowing(&[net], "ip-10-20-30-40.ec2.internal");
+            let (first, rest) = out.split_once('.').unwrap();
+            assert!(first.ends_with("-10-20-30-40"), "{net}: {out}");
+            assert!(!first.starts_with("ip-"), "{net}: {out}");
+            assert_eq!(rest, map_v2("ec2.internal"), "{net}");
+        }
+        // An address outside the network is mapped.
+        let out = map_v2_allowing(&["10.20.0.0/16"], "ip-10-21-30-40.ec2.internal");
+        let want = mapped_v2("10.21.30.40")
+            .octets()
+            .map(|o| o.to_string())
+            .join("-");
+        assert!(
+            out.split_once('.')
+                .unwrap()
+                .0
+                .ends_with(&format!("-{want}")),
+            "{out}"
+        );
+    }
+
+    /// With `[rules] ipv4 = false` a bare address is kept, so an address inside a name is
+    /// not mapped as an address either: its labels are replaced as ordinary labels, as
+    /// under `sagiri/v1`.
+    #[test]
+    fn address_in_name_without_ipv4_rule_is_replaced_as_labels() {
+        let e = Engine::new(Pseudonymizer::new(&key_v2()), vec![Box::new(HostnameRule)]);
+        let p = Pseudonymizer::new(&key_v2());
+        for name in [
+            "10.20.30.40.nip.io",
+            "40.30.20.10.in-addr.arpa",
+            "ip-10-20-30-40.ec2.internal",
+        ] {
+            let out = pseudonymize(name, &e.context());
+            let (first, _) = name.split_once('.').unwrap();
+            let want = p.mimic("hostname", name.as_bytes(), first);
+            assert_eq!(out.split_once('.').unwrap().0, want, "{name} -> {out}");
+            assert!(same_shape(name, &out), "{name} -> {out}");
+            assert_ne!(
+                read_back_or_none(&out),
+                Some(mapped_v2("10.20.30.40")),
+                "{out}"
+            );
+        }
     }
 
     #[test]
@@ -844,6 +914,15 @@ mod tests {
             Some((0..11, [10, 20, 30, 40]))
         );
         assert_eq!(dashed_address("a-1-2-3-4-b"), Some((2..9, [1, 2, 3, 4])));
+        // More than four numbers: the first four that are an address.
+        assert_eq!(
+            dashed_address("10-192-255-10-2"),
+            Some((0..13, [10, 192, 255, 10]))
+        );
+        assert_eq!(
+            dashed_address("300-192-255-10-2"),
+            Some((4..16, [192, 255, 10, 2]))
+        );
         for label in [
             "v1-2-3-4-rc1",
             "1-2-3-4x",

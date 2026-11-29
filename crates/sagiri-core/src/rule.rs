@@ -298,6 +298,12 @@ impl Context<'_> {
     pub fn is_allowed(&self, value: &str) -> bool {
         self.engine.is_allowed(value)
     }
+
+    /// True if the engine runs a rule of `kind`: a rule that is switched off in the
+    /// config is not among them.
+    pub(crate) fn has_rule(&self, kind: Kind) -> bool {
+        self.engine.has_rule(kind)
+    }
 }
 
 #[cfg(test)]

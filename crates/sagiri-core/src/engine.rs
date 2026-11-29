@@ -152,6 +152,11 @@ impl Engine {
         self.allow.matches(value)
     }
 
+    /// True if the engine runs a rule of `kind`.
+    pub(crate) fn has_rule(&self, kind: Kind) -> bool {
+        self.rules.iter().any(|r| r.kind() == kind)
+    }
+
     /// Finds all values to replace, sorted by start, without overlaps.
     ///
     /// Values that the allowlist covers and matches whose replacement would equal the
