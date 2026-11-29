@@ -1,7 +1,7 @@
 ---
 id: "0078"
 title: Detect a bare name below a wildcard suffix under an ambiguous top-level domain
-status: todo
+status: done
 depends_on: ["0076"]
 ---
 

@@ -342,11 +342,7 @@ fn kept_suffix_len(lower: &str, suffix: &str) -> usize {
     let Some((first, parent)) = suffix.split_once('.') else {
         return suffix.len();
     };
-    // A wildcard entry matches any label, also `_`, which no entry spells out.
-    let probe = format!("_.{parent}");
-    let wildcard = psl::suffix(probe.as_bytes())
-        .is_some_and(|s| s.is_known() && s.as_bytes().len() == probe.len());
-    if !wildcard {
+    if !is_wildcard_parent(parent) {
         return suffix.len();
     }
     let head = &lower[..lower.len() - suffix.len()];
@@ -359,6 +355,24 @@ fn kept_suffix_len(lower: &str, suffix: &str) -> usize {
     } else {
         suffix.len()
     }
+}
+
+/// True if the public suffix list has a wildcard entry `*.{parent}`, for a lower-case
+/// `parent`.
+fn is_wildcard_parent(parent: &str) -> bool {
+    // A wildcard entry matches any label, also `_`, which no entry spells out.
+    let probe = format!("_.{parent}");
+    psl::suffix(probe.as_bytes()).is_some_and(|s| s.is_known() && s.as_bytes().len() == probe.len())
+}
+
+/// True if the public suffix of the lower-case, trailing-dot-free name `lower` is matched
+/// by a wildcard entry with at least two labels right of the `*` (`*.run.app`), such as
+/// `ec2-198-51-100-7.run.app`. Such a name is unlikely to be code, so from `sagiri/v2` on
+/// it is reported also under an ambiguous top-level domain.
+fn under_multi_label_wildcard(lower: &str) -> bool {
+    psl::suffix_str(lower)
+        .and_then(|suffix| suffix.split_once('.'))
+        .is_some_and(|(_, parent)| parent.contains('.') && is_wildcard_parent(parent))
 }
 
 /// The octets of four parts that are each a decimal number from 0 to 255 with one to three
@@ -535,7 +549,7 @@ fn underscore_cuts(text: &str, start: usize, end: usize) -> Vec<usize> {
                 seen = true;
                 if i > label_start
                     && b[i - 1].is_ascii_alphanumeric()
-                    && may_end_a_name(&text[label_start..i])
+                    && may_end_a_name(&text[start..i], i - label_start)
                 {
                     cuts.push(i);
                 }
@@ -546,14 +560,30 @@ fn underscore_cuts(text: &str, start: usize, end: usize) -> Vec<usize> {
     cuts
 }
 
-/// False for a last label that no name and no droppable tail can end in: a single
-/// letter, or an ambiguous top-level domain. Only a cheap filter before [`name_in_chain`].
-fn may_end_a_name(last: &str) -> bool {
+/// False for a candidate `chain`, whose last label is `last_len` bytes long, that no name
+/// and no droppable tail can end in: one whose last label is a single letter, or an
+/// ambiguous top-level domain that does not end a name under a wildcard entry with at least
+/// two labels (see [`under_multi_label_wildcard`]). Only a cheap filter before
+/// [`name_in_chain`]; it is used from `sagiri/v2` on only.
+fn may_end_a_name(chain: &str, last_len: usize) -> bool {
+    let last = &chain[chain.len() - last_len..];
     let tail = last.contains('-')
         || is_file_extension(last)
         || is_file_word(last)
         || last.bytes().all(|b| b.is_ascii_digit());
-    tail || (is_alpha_label(last) && !in_list(AMBIGUOUS_TLDS, &last.to_ascii_lowercase()))
+    if tail {
+        return true;
+    }
+    if !is_alpha_label(last) {
+        return false;
+    }
+    if !in_list(AMBIGUOUS_TLDS, &last.to_ascii_lowercase()) {
+        return true;
+    }
+    // Only the end of the chain, a name at most: the candidate is ASCII, and the check
+    // stays bounded however long the chain is.
+    let tail = &chain[chain.len().saturating_sub(MAX_NAME_LEN)..];
+    under_multi_label_wildcard(&tail.to_ascii_lowercase())
 }
 
 /// True if `before` ends in `::` after a letter, a digit or `_`.
@@ -578,7 +608,11 @@ fn is_alpha_label(label: &str) -> bool {
 
 /// Whether the (possibly shortened) chain is reported as a hostname. `lower` is the
 /// chain in lower case, at most [`MAX_NAME_LEN`] bytes and without a trailing dot.
-fn accepted(lower: &str, shortened: bool, followed_by_paren: bool) -> bool {
+///
+/// A name under an ambiguous top-level domain is not reported, except from `sagiri/v2` on
+/// where a wildcard entry with at least two labels matches its suffix
+/// (`ec2-198-51-100-7.run.app`).
+fn accepted(lower: &str, shortened: bool, followed_by_paren: bool, scheme: Scheme) -> bool {
     let last = last_label(lower);
     is_alpha_label(last)
         && if shortened {
@@ -586,7 +620,8 @@ fn accepted(lower: &str, shortened: bool, followed_by_paren: bool) -> bool {
         } else {
             has_known_suffix_lower(lower)
         }
-        && !in_list(AMBIGUOUS_TLDS, last)
+        && (!in_list(AMBIGUOUS_TLDS, last)
+            || (scheme != Scheme::V1 && under_multi_label_wildcard(lower)))
         && !in_list(NOT_HOSTNAMES, lower)
         && !is_reserved(lower)
         && (shortened || !followed_by_paren)
@@ -677,7 +712,13 @@ pub(crate) fn shorten(
 /// The name that the candidate `text[start..end]` holds, if any: the candidate or, for a
 /// file name, the part of it before the tail (see [`shorten`]). `after_escape`: the
 /// candidate starts right after an escape, so a letter before it is no boundary.
-fn name_in_chain(text: &str, start: usize, end: usize, after_escape: bool) -> Option<Range<usize>> {
+fn name_in_chain(
+    text: &str,
+    start: usize,
+    end: usize,
+    after_escape: bool,
+    scheme: Scheme,
+) -> Option<Range<usize>> {
     if !after_escape
         && text[..start]
             .chars()
@@ -703,7 +744,7 @@ fn name_in_chain(text: &str, start: usize, end: usize, after_escape: bool) -> Op
             return false;
         }
         let l = lower.get_or_insert_with(|| cand.to_ascii_lowercase());
-        accepted(&l[..cand.len()], shortened, paren)
+        accepted(&l[..cand.len()], shortened, paren, scheme)
     })?;
     Some(start..start + len)
 }
@@ -734,7 +775,7 @@ impl Rule for HostnameRule {
     fn detect_for(&self, text: &str, scheme: Scheme) -> Vec<Range<usize>> {
         let mut out = Vec::new();
         for (start, end, after_escape) in chains(text, &CHAIN) {
-            out.extend(name_in_chain(text, start, end, after_escape));
+            out.extend(name_in_chain(text, start, end, after_escape, scheme));
         }
         if scheme == Scheme::V1 {
             return out;
@@ -758,7 +799,7 @@ impl Rule for HostnameRule {
                 let found = whole
                     .into_iter()
                     .chain(cuts[lo..hi].iter().rev().copied())
-                    .find_map(|e| Some((name_in_chain(text, part, e, escape)?, e)));
+                    .find_map(|e| Some((name_in_chain(text, part, e, escape, scheme)?, e)));
                 let Some((name, e)) = found else {
                     break;
                 };
@@ -1153,6 +1194,94 @@ mod tests {
             out.ends_with(".ec2-198-51-100-7.compute-1.amazonaws.com"),
             "{out}"
         );
+    }
+
+    /// Under `sagiri/v2` a bare name whose suffix a wildcard entry with at least two labels
+    /// matches (`*.run.app`) is found under an ambiguous top-level domain, and its address
+    /// is mapped. Other names under such a domain stay as they are (ticket 0078).
+    #[test]
+    fn wildcard_suffix_under_ambiguous_tld() {
+        let rules = || -> Vec<Box<dyn Rule>> { vec![Box::new(HostnameRule), Box::new(Ipv4Rule)] };
+        let e = Engine::new(Pseudonymizer::new(&key_v2()), rules());
+        let name = "ec2-198-51-100-7.run.app";
+        assert!(psl::suffix_str(name) == Some(name), "a public suffix");
+        assert!(in_list(AMBIGUOUS_TLDS, "app"));
+        assert_eq!(found_v2(name), [name]);
+        let out = e.obfuscate(name);
+        assert_eq!(out, map_v2(name));
+        assert_eq!(out, "so8-37-128-80-39.run.app");
+        assert_eq!(read_back(&out), mapped_v2("198.51.100.7"));
+        // In text, below the suffix, with a file tail and after a `_` in a label.
+        for (text, want) in [
+            (
+                "ssh ec2-198-51-100-7.run.app:22",
+                "ec2-198-51-100-7.run.app",
+            ),
+            (
+                "web.ec2-198-51-100-7.run.app",
+                "web.ec2-198-51-100-7.run.app",
+            ),
+            ("ec2-198-51-100-7.run.app.log", "ec2-198-51-100-7.run.app"),
+            (
+                "my_svc.ec2-198-51-100-7.run.app_old.log",
+                "my_svc.ec2-198-51-100-7.run.app",
+            ),
+        ] {
+            assert_eq!(found_v2(text), [want], "{text}");
+        }
+        // Other wildcard entries under ambiguous top-level domains.
+        for (name, addr, kept) in [
+            ("ip-203-0-113-5.replit.dev", "203.0.113.5", "replit.dev"),
+            ("node-192-0-2-10.code.run", "192.0.2.10", "code.run"),
+            ("ip-198-51-100-2.triton.zone", "198.51.100.2", "triton.zone"),
+            (
+                "x-192-0-2-1.privatelink.snowflake.app",
+                "192.0.2.1",
+                "privatelink.snowflake.app",
+            ),
+        ] {
+            assert_eq!(found_v2(name), [name]);
+            let out = e.obfuscate(name);
+            assert_eq!(read_back(&out), mapped_v2(addr), "{name} -> {out}");
+            assert!(out.ends_with(&format!(".{kept}")), "{name} -> {out}");
+        }
+        // A wildcard label without an address is a public suffix and is kept.
+        assert_eq!(e.obfuscate("web.run.app"), "web.run.app");
+        // Names under an ambiguous top-level domain that no such entry matches.
+        for text in [
+            "main.rs",
+            "index.app",
+            "acme-corp.app",
+            "api.acme-corp.dev",
+            "run.app",
+            "ec2-198-51-100-7.acme-corp.app",
+        ] {
+            assert!(found_v2(text).is_empty(), "{text}: {:?}", found_v2(text));
+            assert_eq!(e.obfuscate(text), text);
+        }
+    }
+
+    /// Under `sagiri/v1` the names of [`wildcard_suffix_under_ambiguous_tld`] are not found
+    /// (pinned).
+    #[test]
+    fn wildcard_suffix_under_ambiguous_tld_is_kept_under_v1() {
+        let e = Engine::new(
+            Pseudonymizer::new(&Key::from_bytes(std::array::from_fn(|i| i as u8))),
+            vec![Box::new(HostnameRule), Box::new(Ipv4Rule)],
+        );
+        for text in [
+            "ec2-198-51-100-7.run.app",
+            "ssh ec2-198-51-100-7.run.app:22",
+            "web.ec2-198-51-100-7.run.app",
+            "ec2-198-51-100-7.run.app.log",
+            "main.rs",
+            "index.app",
+        ] {
+            assert!(found(text).is_empty(), "{text}: {:?}", found(text));
+            assert_eq!(e.obfuscate(text), text);
+        }
+        // After a `_` only the part that `sagiri/v1` reads anywhere is looked at.
+        assert!(found("my_svc.ec2-198-51-100-7.run.app_old.log").is_empty());
     }
 
     /// Four labels before `in-addr.arpa` that are no address: the leading four labels are
