@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::engine::render;
 use crate::pseudo::Pseudonymizer;
 use crate::rule::{Context, Kind, Rule};
 use crate::rules::hostname;
@@ -16,6 +17,10 @@ static URL_CANDIDATE: LazyLock<Regex> =
 /// The scheme and `://` that start a URL candidate.
 static SCHEME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[A-Za-z][A-Za-z0-9+.\-]*://").expect("regex"));
+
+/// A scheme and `://` at the start of the haystack.
+static SCHEME_AT_START: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+.\-]*://").expect("regex"));
 
 /// Detects and replaces URLs with a `scheme://` prefix.
 pub struct UrlRule;
@@ -91,14 +96,84 @@ fn detect_one(span: &str, start: usize) -> (Option<Range<usize>>, Option<usize>)
     )
 }
 
-/// The query and fragment in `text[rest]`, the rest of a cut URL: from its first `?` or
-/// `#` to the end of the rest after trimming. The host or path in front of them is left to
+/// Reports the query values of the field after a cut URL. `text[rest]` starts with the
+/// field separator the URL was cut at and ends at the next reported URL or at the end of
+/// the candidate.
+///
+/// The field ends at the next `,`, `;` or `|` and is trimmed as a URL is. Its query runs
+/// from its first `?` to its first `#` after that. Only the values, the text after the
+/// `=` of a part, are reported, each run of letters and digits in them on its own (see
+/// [`push_runs`]). The host, path, keys, parts without `=` and the fragment are left to
 /// the other rules.
-fn query_of_rest(text: &str, rest: Range<usize>) -> Option<Range<usize>> {
-    let field = &text[rest.clone()];
-    let len = trimmed_len(field);
-    let q = field[..len].find(['?', '#'])?;
-    Some(rest.start + q..rest.start + len)
+fn query_values_of_rest(text: &str, rest: Range<usize>, out: &mut Vec<Range<usize>>) {
+    let base = rest.start + 1;
+    let after = &text[base..rest.end];
+    let field = &after[..after.find([',', ';', '|']).unwrap_or(after.len())];
+    let field = &field[..trimmed_len(field)];
+    let Some(q) = field.find(['?', '#']) else {
+        return;
+    };
+    if field.as_bytes()[q] == b'#' {
+        return;
+    }
+    let query = &field[q + 1..];
+    let query = &query[..query.find('#').unwrap_or(query.len())];
+    let mut pos = base + q + 1;
+    for part in query.split('&') {
+        if let Some(eq) = part.find('=') {
+            push_runs(text, pos + eq + 1..pos + part.len(), out);
+        }
+        pos += part.len() + 1;
+    }
+}
+
+/// Reports each run of letters and digits in `text[value]`. A percent escape (`%` and two
+/// hex digits) and a backslash escape (`\n`, `\t`, `\r`) end a run and are not part of
+/// one.
+///
+/// The other rules start a match only after such a boundary, so a run never starts inside
+/// a match of theirs that it could push out: a match that starts before the run, or at
+/// its start and is longer, wins over it in the engine. A value is therefore never cut
+/// out of a phone or card number, a term or an address that runs on past it, and the run
+/// is replaced only where no other rule finds anything.
+fn push_runs(text: &str, value: Range<usize>, out: &mut Vec<Range<usize>>) {
+    let s = &text[value.clone()];
+    let b = s.as_bytes();
+    let mut run: Option<usize> = None;
+    let mut i = 0;
+    while let Some(c) = s[i..].chars().next() {
+        let boundary = if c == '%'
+            && i + 2 < b.len()
+            && b[i + 1].is_ascii_hexdigit()
+            && b[i + 2].is_ascii_hexdigit()
+        {
+            3
+        } else if c == '\\' && matches!(b.get(i + 1), Some(b'n' | b't' | b'r')) {
+            2
+        } else if c.is_alphanumeric() {
+            0
+        } else {
+            c.len_utf8()
+        };
+        if boundary == 0 {
+            run.get_or_insert(i);
+            i += c.len_utf8();
+        } else {
+            if let Some(start) = run.take() {
+                out.push(value.start + start..value.start + i);
+            }
+            i += boundary;
+        }
+    }
+    if let Some(start) = run {
+        out.push(value.start + start..value.end);
+    }
+}
+
+/// Whether `original`, a match of the URL rule, is a query value of the field after a cut
+/// URL rather than a URL. A URL starts with its scheme.
+fn is_rest_value(original: &str) -> bool {
+    !SCHEME_AT_START.is_match(original)
 }
 
 impl Rule for UrlRule {
@@ -119,14 +194,15 @@ impl Rule for UrlRule {
             let span = &text[..m.end()];
             let mut start = m.start();
             // Where the rest of the last reported URL starts, if it was cut. The rest runs
-            // to the next reported URL or to the end of the candidate, and its query is
-            // replaced as a URL's. Each rest is scanned once more, so this stays linear.
+            // to the next reported URL or to the end of the candidate, and the query
+            // values of its first field are reported. The field is scanned once more, so
+            // this stays linear.
             let mut rest: Option<usize> = None;
             loop {
                 let (found, cut) = detect_one(span, start);
                 if let Some(range) = found {
                     if let Some(from) = rest.take() {
-                        out.extend(query_of_rest(text, from..range.start));
+                        query_values_of_rest(text, from..range.start, &mut out);
                     }
                     out.push(range);
                     rest = cut;
@@ -137,16 +213,15 @@ impl Rule for UrlRule {
                 }
             }
             if let Some(from) = rest {
-                out.extend(query_of_rest(text, from..span.len()));
+                query_values_of_rest(text, from..span.len(), &mut out);
             }
         }
         out
     }
 
     fn replace(&self, original: &str, ctx: &Context<'_>) -> String {
-        // A URL starts with its scheme, the query of the rest of a cut URL with `?` or `#`.
-        if original.starts_with(['?', '#']) {
-            replace_query_and_fragment(original, ctx)
+        if is_rest_value(original) {
+            replace_query_value(original, ctx)
         } else {
             replace_url(original, ctx)
         }
@@ -259,12 +334,7 @@ fn replace_query(query: &str, ctx: &Context<'_>) -> String {
         .split('&')
         .map(|pair| match pair.split_once('=') {
             Some((key, value)) if !value.is_empty() => {
-                let mut new = ctx.nested(value);
-                // An allowed value is kept; anything else no rule changed is mimicked.
-                if new == value && !ctx.is_allowed(value) {
-                    new = mimic_keeping_escapes(ctx.pseudo(), "url-query", value);
-                }
-                format!("{key}={new}")
+                format!("{key}={}", replace_query_value(value, ctx))
             }
             Some(_) => pair.to_string(),
             // A part without `=` changes only where another rule finds a value in it.
@@ -274,23 +344,24 @@ fn replace_query(query: &str, ctx: &Context<'_>) -> String {
     pairs.join("&")
 }
 
-/// Replaces `tail`, which starts with `?` or `#`, as `replace_url` replaces the query and
-/// the fragment of a URL.
-fn replace_query_and_fragment(tail: &str, ctx: &Context<'_>) -> String {
-    let (before_fragment, fragment) = match tail.split_once('#') {
-        Some((a, f)) => (a, Some(f)),
-        None => (tail, None),
-    };
-    let mut out = String::with_capacity(tail.len());
-    if let Some(q) = before_fragment.strip_prefix('?') {
-        out.push('?');
-        out.push_str(&replace_query(q, ctx));
+/// Replaces one query value: the values that the rules find in it are replaced, an allowed
+/// value is kept, and anything else is mimicked.
+///
+/// A query value of the field after a cut URL inside `value` does not count as a value
+/// found: with only such values in it, `value` is mimicked as a whole, as it was before
+/// these values were found (ticket 0073).
+fn replace_query_value(value: &str, ctx: &Context<'_>) -> String {
+    let findings = ctx.nested_findings(value);
+    let found = findings
+        .iter()
+        .any(|f| f.kind != Kind::Url || !is_rest_value(&f.original));
+    if found {
+        render(value, &findings, |_| true).text
+    } else if ctx.is_allowed(value) {
+        value.to_string()
+    } else {
+        mimic_keeping_escapes(ctx.pseudo(), "url-query", value)
     }
-    if let Some(f) = fragment {
-        out.push('#');
-        out.push_str(&ctx.nested(f));
-    }
-    out
 }
 
 fn replace_url(url: &str, ctx: &Context<'_>) -> String {
@@ -482,7 +553,7 @@ mod tests {
         for text in QUERY_AFTER_CUT {
             assert_eq!(
                 found(text),
-                vec!["https://www.acme-corp.com", "?token=s3cretvalue"],
+                vec!["https://www.acme-corp.com", "s3cretvalue"],
                 "{text}"
             );
             let out = e.obfuscate(text);
@@ -512,26 +583,120 @@ mod tests {
     }
 
     #[test]
-    fn query_and_fragment_after_cut_url() {
-        let text = "https://www.acme-corp.com,x?a=1&b=2#frag.";
+    fn only_the_values_of_the_query_after_cut_url_are_reported() {
         assert_eq!(
-            found(text),
-            vec!["https://www.acme-corp.com", "?a=1&b=2#frag"]
+            found("https://www.acme-corp.com,x?a=1&b=2&flag&c=#frag."),
+            vec!["https://www.acme-corp.com", "1", "2"]
         );
-        assert_eq!(
-            found("https://www.acme-corp.com,x#frag"),
-            vec!["https://www.acme-corp.com", "#frag"]
-        );
-        // The fragment changes only where another rule finds a value in it.
+        for text in [
+            "https://www.acme-corp.com,x#frag?a=1",
+            "https://www.acme-corp.com,x?",
+            "https://www.acme-corp.com;?;2001:db8::1;k=v",
+        ] {
+            assert_eq!(found(text), vec!["https://www.acme-corp.com"], "{text}");
+        }
         let e = engine();
+        // The fragment changes only where another rule finds a value in it.
         let out = e.obfuscate("https://www.acme-corp.com,x#frag");
         assert!(out.ends_with(",x#frag"), "{out}");
         let ip = e.obfuscate("192.0.2.40");
         let out = e.obfuscate("https://www.acme-corp.com,x#192.0.2.40");
         assert!(out.ends_with(&format!(",x#{ip}")), "{out}");
-        // Empty values and keys stay, as in a URL.
+        // Empty values and parts without `=` stay, as in a URL.
         let out = e.obfuscate("https://www.acme-corp.com,x?a=&flag");
         assert!(out.ends_with(",x?a=&flag"), "{out}");
+    }
+
+    #[test]
+    fn keys_of_the_query_after_cut_url_are_left_to_the_other_rules() {
+        let e = engine();
+        let ip = e.obfuscate("192.0.2.40");
+        let git = e.obfuscate("git.acme-corp.com");
+        let www = e.obfuscate("https://www.acme-corp.com");
+        let one = e.obfuscate("https://localhost/?a=1");
+        let one = one.split_once("?a=").unwrap().1;
+        assert_eq!(
+            e.obfuscate("https://www.acme-corp.com;x?192.0.2.40=1"),
+            format!("{www};x?{ip}={one}")
+        );
+        assert_eq!(
+            e.obfuscate(
+                "https://www.acme-corp.com,reset?host=git.acme-corp.com&git.acme-corp.com=1"
+            ),
+            format!("{www},reset?host={git}&{git}={one}")
+        );
+        let out = e.obfuscate("https://www.acme-corp.com,x?192.0.2.40");
+        assert_eq!(out, format!("{www},x?{ip}"));
+    }
+
+    #[test]
+    fn query_after_cut_url_ends_at_the_field() {
+        let e = engine();
+        let www = e.obfuscate("https://www.acme-corp.com");
+        // The query ends at the next field separator; the next fields stand alone.
+        for (sep, field, next) in [
+            (',', "reset?token=s3cretvalue", "192.0.2.40"),
+            (',', "reset?token=s3cretvalue", "info@acme-corp.com"),
+            (';', "x?t=s3cretvalue", "4111111111111111"),
+            ('|', "x?t=s3cretvalue", "Name"),
+        ] {
+            let text = format!("https://www.acme-corp.com{sep}{field}{sep}{next}");
+            let out = e.obfuscate(&text);
+            assert!(!out.contains("s3cretvalue"), "{text}");
+            assert!(
+                out.ends_with(&format!("{sep}{}", e.obfuscate(next))),
+                "{text}"
+            );
+            assert!(out.starts_with(&www), "{text}");
+        }
+        // A `?` early in the rest does not reach into the later fields.
+        for (text, next) in [
+            (
+                "https://www.acme-corp.com,what?,git.acme-corp.com,a=b",
+                "git.acme-corp.com",
+            ),
+            (
+                "https://www.acme-corp.com;why?;192.0.2.40;status=down",
+                "192.0.2.40",
+            ),
+            ("https://www.acme-corp.com;?;2001:db8::1;k=v", "2001:db8::1"),
+        ] {
+            let out = e.obfuscate(text);
+            assert!(!out.contains(next), "{text}");
+            assert!(out.contains(&e.obfuscate(next)), "{text}");
+        }
+    }
+
+    #[test]
+    fn query_value_after_cut_url_is_reported_run_by_run() {
+        assert_eq!(
+            found("https://www.acme-corp.com,x?t=ab-c%41d\\ne.f+é1"),
+            vec!["https://www.acme-corp.com", "ab", "c", "d", "e", "f", "é1"]
+        );
+        // A match of another rule that starts inside the value and runs on past it is
+        // kept whole: `+44 20 7946 0958` is in the range Ofcom keeps for drama.
+        let e = engine();
+        for (value, inner) in [
+            ("1-+44 20 7946 0958", "+44 20 7946 0958"),
+            ("x.4111 1111 1111 1111", "4111 1111 1111 1111"),
+            ("x-%41cme-corp.com", "cme-corp.com"),
+        ] {
+            let text = format!("https://www.acme-corp.com,x?t={value} more");
+            let out = e.obfuscate(&text);
+            assert!(!out.contains(inner), "{text}");
+            assert!(out.contains(&e.obfuscate(inner)), "{text}");
+        }
+        let terms = ["Falcon AG".to_string()];
+        let mut rules: Vec<Box<dyn Rule>> =
+            vec![Box::new(crate::rules::term::TermRule::new(&terms).unwrap())];
+        rules.extend(default_rules());
+        let key = Key::from_bytes(std::array::from_fn(|i| i as u8));
+        let e = Engine::new(Pseudonymizer::new(&key), rules);
+        let out = e.obfuscate("https://www.acme-corp.com,x?t=x-Falcon AG");
+        assert!(
+            out.ends_with(&format!("-{}", e.obfuscate("Falcon AG"))),
+            "{out}"
+        );
     }
 
     #[test]
@@ -541,13 +706,23 @@ mod tests {
             found(text),
             vec![
                 "https://www.acme-corp.com",
-                "?t=abc",
+                "abc",
                 "https://git.acme-corp.com/?u=def"
             ]
         );
-        // A rest runs on across a skipped URL that is cut itself.
+        // A value ends where a reported URL starts inside it.
+        let text = "https://www.acme-corp.com;x?t=ab(https://git.acme-corp.com/?u=def)";
+        assert_eq!(
+            found(text),
+            vec![
+                "https://www.acme-corp.com",
+                "ab",
+                "https://git.acme-corp.com/?u=def"
+            ]
+        );
+        // Only the first field after the cut counts, also after a skipped URL.
         let text = "https://www.acme-corp.com;1https://git.acme-corp.com,x?t=abc";
-        assert_eq!(found(text), vec!["https://www.acme-corp.com", "?t=abc"]);
+        assert_eq!(found(text), vec!["https://www.acme-corp.com"]);
         // The rest of a URL that is not reported is not covered.
         for text in ["1https://www.acme-corp.com;x?t=abc", "https://;x?t=abc"] {
             assert!(found(text).is_empty(), "{text}");
@@ -558,6 +733,28 @@ mod tests {
             .with_allowlist(allow)
             .obfuscate("https://www.acme-corp.com;x?t=abc");
         assert!(out.ends_with(";x?t=abc"), "{out}");
+    }
+
+    #[test]
+    fn value_holding_a_query_after_cut_url_is_mimicked_as_a_whole() {
+        let e = engine();
+        // Inside the value, `x?y=1` is the query of a cut URL. That alone does not count
+        // as a value found in it: the whole value is mimicked, as before ticket 0073.
+        let value = "s3cretvalue|https://example.com,x?y=1";
+        let out = e.obfuscate(&format!("https://www.acme-corp.com/?id={value}"));
+        let new = out.split_once("?id=").unwrap().1;
+        assert!(!out.contains("s3cretvalue"), "{out}");
+        assert!(!out.contains("example.com"), "{out}");
+        assert_eq!(new.len(), value.len(), "{out}");
+        // A value another rule finds still counts.
+        let ip = e.obfuscate("192.0.2.40");
+        let out = e.obfuscate("https://www.acme-corp.com/?id=192.0.2.40|https://example.com,x?y=1");
+        let new = out.split_once("?id=").unwrap().1;
+        assert!(
+            new.starts_with(&format!("{ip}|https://example.com,x?y=")),
+            "{out}"
+        );
+        assert!(!new.ends_with("y=1"), "{out}");
     }
 
     #[test]

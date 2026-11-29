@@ -207,7 +207,7 @@ impl Engine {
         render(text, &findings, |_| true).text
     }
 
-    fn analyze_at(&self, text: &str, depth: u8) -> Vec<Finding> {
+    pub(crate) fn analyze_at(&self, text: &str, depth: u8) -> Vec<Finding> {
         // Past the nesting limit only the rules that do not nest run, so that the values
         // in the fragment are replaced and the recursion ends.
         let flat = depth > MAX_DEPTH;

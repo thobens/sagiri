@@ -307,11 +307,14 @@ before, or no longer.
   space. A value that begins inside it, after a `,` for example, and continues after that
   space is not found: in `https://www.acme-corp.com/x,4111 1111 1111 1111` the card number
   stays, and so does the phone number in `https://www.acme-corp.com/,+44 20 7946 0958`.
-- **The path of the field after a URL cut at `,`, `;` or `|`.** A URL's host ends at
-  these characters, and what follows is treated as if it stood alone, except that its
-  query values are replaced as in a URL: in
+- **The path of the field after a URL cut at `,`, `;` or `|`, and the query of a later
+  field.** A URL's host ends at these characters, and the next field, up to the next of
+  them, is treated as if it stood alone, except that its query values are replaced: in
   `https://www.acme-corp.com;git.acme-corp.com/reset/abc123def456?token=s3cretvalue` the
-  name and the token are replaced, and `reset/abc123def456` stays.
+  name and the token are replaced, and `reset/abc123def456` stays. A value with
+  punctuation is replaced piece by piece, each run of letters and digits on its own, and
+  an allowed value is kept only where it has no punctuation. The fields after that one
+  stand alone: in `https://www.acme-corp.com;acme;x?token=s3cretvalue` the token stays.
 - **A URL host followed by a field with an `@`.** Everything before the last `@` of a
   URL's authority counts as its userinfo. In `https://www.acme-corp.com,info@acme-corp.com`
   nothing stays in the clear, but `www.acme-corp.com,info` is replaced as userinfo: the

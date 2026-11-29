@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use crate::engine::Engine;
+use crate::engine::{Engine, Finding};
 use crate::key::Scheme;
 use crate::pseudo::Pseudonymizer;
 
@@ -287,6 +287,15 @@ impl Context<'_> {
         }
         // At the limit the engine runs one level deeper without the nesting rules.
         self.engine.obfuscate_at(fragment, self.depth + 1)
+    }
+
+    /// The findings that [`nested`](Self::nested) replaces in `fragment`; rendering them
+    /// over `fragment` gives what `nested` returns.
+    pub(crate) fn nested_findings(&self, fragment: &str) -> Vec<Finding> {
+        if self.depth > MAX_DEPTH {
+            return Vec::new();
+        }
+        self.engine.analyze_at(fragment, self.depth + 1)
     }
 
     /// True if the user's allowlist covers `value`.

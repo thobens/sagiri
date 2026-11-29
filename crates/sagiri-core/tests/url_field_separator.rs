@@ -113,9 +113,75 @@ fn path_after_a_cut_url_stays() {
     assert!(out.contains(&field), "{out}");
 }
 
-/// The field after a cut URL is detected as if it stood alone, except that its query and
-/// fragment are replaced as in a URL: the host in front keeps the mapping it has alone, and
-/// a field without `?` or `#` is exactly what it is alone.
+/// The example of `README.md`: a query in a later field stays, as on its own.
+#[test]
+fn query_in_a_later_field_stays() {
+    let e = test_engine();
+    let www = e.obfuscate("https://www.acme-corp.com");
+    let text = "https://www.acme-corp.com;acme;x?token=s3cretvalue";
+    assert_eq!(e.obfuscate(text), format!("{www};acme;x?token=s3cretvalue"));
+}
+
+/// Lines in which a wider query of the field after a cut URL pushed out values that the
+/// other rules replace: each of these values still gets its replacement on its own.
+#[test]
+fn values_around_the_query_after_a_cut_url_keep_their_replacements() {
+    let e = test_engine();
+    let cases = [
+        (
+            "https://user:pw@acme-corp.com;?;192.0.2.40,reset?token=s3cretvalue.",
+            vec!["192.0.2.40"],
+        ),
+        (
+            "<xhttps://db01.corp;?|1https://git.acme-corp.com/?token=s3cretvalue;x?t=jane@acme-corp.com,x?t=1)",
+            vec!["git.acme-corp.com", "jane@acme-corp.com"],
+        ),
+        (
+            "x=xhttps://payments.acme-prod|?,2001:db8::1?x=1)",
+            vec!["2001:db8::1"],
+        ),
+        (
+            "https://www.acme-corp.com;x?192.0.2.40=1",
+            vec!["192.0.2.40"],
+        ),
+        (
+            "https://www.acme-corp.com,reset?host=git.acme-corp.com&git.acme-corp.com=1",
+            vec!["git.acme-corp.com"],
+        ),
+        (
+            "https://www.acme-corp.com,reset?token=s3cretvalue,192.0.2.40",
+            vec!["192.0.2.40", "s3cretvalue"],
+        ),
+        (
+            "https://www.acme-corp.com,reset?token=s3cretvalue,info@acme-corp.com",
+            vec!["info@acme-corp.com", "s3cretvalue"],
+        ),
+        (
+            "https://www.acme-corp.com;x?t=1-+44 20 7946 0958",
+            vec!["+44 20 7946 0958"],
+        ),
+    ];
+    for (text, values) in cases {
+        let out = e.obfuscate(text);
+        for value in values {
+            assert!(!out.contains(value), "{text}: {value}");
+            if value != "s3cretvalue" {
+                assert!(out.contains(&e.obfuscate(value)), "{text}: {value}");
+            }
+        }
+    }
+    // A value with a query of such a field in it is still mimicked as a whole.
+    let text = "(https://db01.corp/?a=b)|http://example.com|reset?token=s3cretvalue\"";
+    let out = e.obfuscate(text);
+    let value = out.split_once("/?a=").unwrap().1;
+    assert!(!value.starts_with("b)"), "{out}");
+    assert!(!out.contains("example.com"), "{out}");
+    assert!(!out.contains("s3cretvalue"), "{out}");
+}
+
+/// The field after a cut URL is detected as if it stood alone, except that its query
+/// values are replaced: the host in front keeps the mapping it has alone, and a field
+/// without `?` is exactly what it is alone.
 #[test]
 fn field_after_a_cut_url_is_on_its_own() {
     let e = test_engine();
