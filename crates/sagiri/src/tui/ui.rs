@@ -407,7 +407,8 @@ fn draw_panel(app: &App, frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// `[x] IPv4       198.51.100.7 → 126.143.4.12   ×3`, shortened to `width` columns.
+/// `[x] IPv4       198.51.100.7 → 37.128.80.39   ×3` (test key, `sagiri/v2`), shortened to
+/// `width` columns.
 fn entry_line(e: &Entry, width: usize, selected: bool) -> Line<'static> {
     let count = format!("  ×{}", e.count);
     let label = format!("{:<8} ", e.kind.label());
