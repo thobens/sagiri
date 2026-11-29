@@ -1,7 +1,7 @@
 ---
 id: "0069"
 title: Build arboard without image support
-status: todo
+status: done
 depends_on: ["0015"]
 ---
 

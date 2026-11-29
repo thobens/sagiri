@@ -589,10 +589,11 @@ changed their API recently.
 | Regex | `regex` 1.13 | no look-around, no backreferences |
 | Public suffix list | `psl` 2.1 | list is compiled in |
 | TUI | `ratatui` 0.30, `crossterm` 0.29 | `tui-textarea` 0.7 needs ratatui 0.29: do not use it |
-| Clipboard | `arboard` 3.7 | enable `wayland-data-control` |
+| Display width | `unicode-width` 0.2 | |
+| Clipboard | `arboard` 3.7 | no default features (no image support); enable `wayland-data-control` |
 | Config | `toml` 0.9, `serde` 1 | |
 | Errors | `thiserror` 2 (core), `anyhow` 1 (binary) | |
-| Tests | `proptest` 1.12, `assert_cmd` 2.2, `tempfile` | |
+| Tests | `proptest` 1.12, `assert_cmd` 2.2, `predicates` 3.1, `tempfile` | `predicates` without default features |
 | X11 events and key grab | `x11rb` 0.13 | feature `xfixes`; Linux-only dependency; the same version `arboard` already brings in |
 | Signals | `signal-hook` 0.3 | the same version `crossterm` already brings in; do not add 0.4 next to it |
 
