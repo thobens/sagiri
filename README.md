@@ -258,11 +258,11 @@ shortened IPv6 form) is not kept.
   (`https://acme-corp.info/`) and in an email address (`jane@acme-corp.dev`).
 - **A name in a file name with a tail that is not recognised.** A name followed by labels
   that make it a file name is found when the tail consists of file extensions (`.log`,
-  `.csv`, `.tar.gz`), numbers (`.1`), at most one of the words `access`, `audit`,
-  `backup`, `debug`, `error` and `ssl` before an extension or a number, or a `-` after
-  the top-level domain followed by a number, a date, an extension or one of those words
-  (`build.acme-corp.com-0001`, `build.acme-corp.com-access.log`). Other tails keep the
-  name: `build.acme-corp.com.vhost.conf`, `build.acme-corp.com-staging.conf`,
+  `.csv`, `.tar.gz`), a number after an extension (`.log.1`), at most one of the words
+  `access`, `audit`, `backup`, `debug`, `error` and `ssl` before an extension, or a `-`
+  after the top-level domain followed by a number, a date, an extension or one of those
+  words (`build.acme-corp.com-0001`, `build.acme-corp.com-access.log`). Other tails keep
+  the name: `build.acme-corp.com.vhost.conf`, `build.acme-corp.com-staging.conf`,
   `build.acme-corp.com.access.error.log`. A name under one of the private suffixes
   `local`, `internal`, `lan`, `corp`, `intranet`, `localdomain` or `home.arpa` is not
   found with any tail, so that `settings.local.json` stays a file name:

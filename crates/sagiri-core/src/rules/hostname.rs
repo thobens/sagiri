@@ -47,6 +47,10 @@ const NOT_HOSTNAMES: &[&str] = &[
 ];
 
 /// Labels that may trail a hostname inside a file name. Keep sorted.
+///
+/// A name in code followed by one of these is reported as well: `self.data.csv` gives
+/// `self.data` as `self.data.log` did before `csv` was added. That is accepted; the
+/// ambiguous top-level domains keep most such names out.
 const FILE_EXTENSIONS: &[&str] = &[
     "bak", "bz2", "cer", "cfg", "conf", "crt", "csr", "css", "csv", "db", "gz", "htm", "html",
     "ini", "js", "json", "key", "lock", "log", "old", "orig", "p12", "pem", "pfx", "php", "pid",
@@ -294,17 +298,22 @@ fn is_file_word(label: &str) -> bool {
 
 /// Shortens a chain of labels from its end until `accept` takes it, and returns the
 /// length of the accepted prefix of `chain`. `accept` gets the candidate and whether it
-/// is shorter than `chain`; the candidates get shorter with each call. A shortened
-/// candidate should need a public suffix.
+/// is shorter than `chain`; the candidates get shorter with each call.
+///
+/// `accept` should take a shortened candidate only if it has a public suffix: the steps
+/// below do not check the suffix, so that check is what keeps `settings.local.json` and
+/// `printer.local-old` out.
 ///
 /// Steps, tried on each candidate in turn:
 ///
-/// - A last label with a `-` is cut at its first `-` if the part before it is a public
-///   suffix label and the part after it is a number or a date (`com-0001`,
+/// - A last label with a `-` is cut at its first `-` if the part after it is a number
+///   or a date (`com-0001`,
 ///   `com-2024-01-01`), a file extension or one of [`FILE_WORDS`] (`com-old`,
 ///   `com-access`). That cut candidate is the last one tried.
-/// - A last label that is a file extension (`log`) or a number (`1`) is dropped.
-/// - Once per chain, and only after an extension or a number was dropped, a last label
+/// - A last label that is a file extension (`log`) is dropped, and so is a number after
+///   an extension (`1` in `acme.com.log.1`), but not a number on its own: `self.data.0`
+///   is a tuple field.
+/// - Once per chain, and only after an extension was dropped, a last label
 ///   that is one of [`FILE_WORDS`] is dropped (`access` in `acme.com.access.log`).
 ///
 /// `words`: whether the `-` cut and the word drop are tried at all.
@@ -328,7 +337,6 @@ pub(crate) fn shorten(
             && let Some((left, tail)) = last.split_once('-')
             && !left.is_empty()
             && is_tail_word(tail)
-            && has_public_suffix(&left.to_ascii_lowercase())
         {
             let cut = &cand[..head.len() + 1 + left.len()];
             return accept(cut, true).then_some(cut.len());
@@ -336,7 +344,9 @@ pub(crate) fn shorten(
         if !head.contains('.') {
             return None;
         }
-        if is_file_extension(last) || last.bytes().all(|b| b.is_ascii_digit()) {
+        let rotated =
+            last.bytes().all(|b| b.is_ascii_digit()) && is_file_extension(last_label(head));
+        if is_file_extension(last) || rotated {
             extension_dropped = true;
         } else if words && extension_dropped && !word_dropped && is_file_word(last) {
             word_dropped = true;
@@ -641,6 +651,9 @@ mod tests {
             "com.microsoft.VSCode",
             "self.data.error(x)",
             "self.data.error",
+            "self.shop.0",
+            "self.data.0",
+            "x = self.photo.2",
         ] {
             assert!(found(text).is_empty(), "{text}: {:?}", found(text));
         }
@@ -680,7 +693,7 @@ mod tests {
             // A shortened name needs a public suffix.
             "printer.local.csv",
             "/var/log/db01.corp.internal.log",
-            // A `-` cut needs a public suffix label before the `-`.
+            // A cut name needs a public suffix, like every shortened name.
             "printer.local-old",
             "build.acme-corp.access-log",
             // No cut and no word drop before `(`.
