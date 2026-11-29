@@ -226,6 +226,11 @@ fn has_known_suffix_lower(lower: &str) -> bool {
 /// `sagiri/v1`, and when the engine runs no IPv4 rule (`[rules] ipv4 = false`), such labels
 /// are replaced as any other label.
 ///
+/// A label that a wildcard entry of the public suffix list matches is part of the suffix,
+/// unless, under `sagiri/v2` with the IPv4 rule running, it holds an address in one of
+/// these notations: then it is replaced as above and only the suffix to its right is kept
+/// (`ec2-198-51-100-7.compute-1.amazonaws.com` keeps `.compute-1.amazonaws.com`).
+///
 /// ```
 /// use sagiri_core::key::{Key, Scheme};
 /// use sagiri_core::rules::{hostname::pseudonymize, ip::pseudonymize_v4};
@@ -258,10 +263,13 @@ pub fn pseudonymize(host: &str, ctx: &Context<'_>) -> String {
     // only a known suffix is kept; otherwise every label is replaced.
     let keeps_suffix =
         lower.contains('.') && (ctx.scheme() == Scheme::V1 || has_known_suffix_lower(&lower));
-    let suffix_len = if keeps_suffix {
-        suffix_of(&lower).len()
-    } else {
-        0
+    // From `sagiri/v2` on, labels that spell an IPv4 address get the address mapping, if
+    // the IPv4 rule runs.
+    let addresses = ctx.scheme() != Scheme::V1 && ctx.has_rule(Kind::Ipv4);
+    let suffix_len = match keeps_suffix.then(|| suffix_of(&lower)) {
+        Some(suffix) if addresses => kept_suffix_len(&lower, suffix),
+        Some(suffix) => suffix.len(),
+        None => 0,
     };
     let head_end = if suffix_len == 0 {
         name.len()
@@ -271,9 +279,6 @@ pub fn pseudonymize(host: &str, ctx: &Context<'_>) -> String {
     } else {
         name.len() - suffix_len - 1
     };
-    // From `sagiri/v2` on, labels that spell an IPv4 address get the address mapping, if
-    // the IPv4 rule runs.
-    let addresses = ctx.scheme() != Scheme::V1 && ctx.has_rule(Kind::Ipv4);
     let mut whole = if addresses {
         address_labels(&lower, name[..head_end].split('.').count(), ctx)
     } else {
@@ -289,10 +294,7 @@ pub fn pseudonymize(host: &str, ctx: &Context<'_>) -> String {
             out.push('.');
             continue;
         }
-        let shape = match label.get(..4) {
-            Some(p) if p.eq_ignore_ascii_case("xn--") => &label[4..],
-            _ => label,
-        };
+        let shape = shape_of(label);
         let fake = ctx.pseudo().mimic("hostname", seed.as_bytes(), shape);
         match addresses.then(|| dashed_address(shape)).flatten() {
             Some((range, octets)) => {
@@ -317,6 +319,46 @@ pub fn pseudonymize(host: &str, ctx: &Context<'_>) -> String {
     }
     out.push_str(dot);
     out
+}
+
+/// A label without the `xn--` of an internationalized label: the part that is replaced
+/// with pseudo-text of the same shape.
+fn shape_of(label: &str) -> &str {
+    match label.get(..4) {
+        Some(p) if p.eq_ignore_ascii_case("xn--") => &label[4..],
+        _ => label,
+    }
+}
+
+/// The length of the suffix that is kept of the lower-cased name `lower`, whose suffix is
+/// `suffix`, when labels that spell an IPv4 address get the address mapping.
+///
+/// That is `suffix`, unless a wildcard entry of the public suffix list
+/// (`*.compute-1.amazonaws.com`) matches its first label and that label holds an address:
+/// as four numbers joined by `-` (`ec2-198-51-100-7`), or as the last of the four leading
+/// labels of the name (the `7` of `198.51.100.7.compute-1.amazonaws.com`). Then the label
+/// is not kept, and the suffix is the rest (`compute-1.amazonaws.com`).
+fn kept_suffix_len(lower: &str, suffix: &str) -> usize {
+    let Some((first, parent)) = suffix.split_once('.') else {
+        return suffix.len();
+    };
+    // A wildcard entry matches any label, also `_`, which no entry spells out.
+    let probe = format!("_.{parent}");
+    let wildcard = psl::suffix(probe.as_bytes())
+        .is_some_and(|s| s.is_known() && s.as_bytes().len() == probe.len());
+    if !wildcard {
+        return suffix.len();
+    }
+    let head = &lower[..lower.len() - suffix.len()];
+    let leading = || {
+        let labels: Vec<&str> = head.split_terminator('.').collect();
+        labels.len() == 3 && parse_octets(&[labels[0], labels[1], labels[2], first]).is_some()
+    };
+    if dashed_address(shape_of(first)).is_some() || leading() {
+        parent.len()
+    } else {
+        suffix.len()
+    }
 }
 
 /// The octets of four parts that are each a decimal number from 0 to 255 with one to three
@@ -971,12 +1013,95 @@ mod tests {
             ("40.30.20.10.in-addr.arpa", "18.8.93.10.in-addr.arpa"),
             ("ip-10-20-30-40.ec2.internal", "ug-10-93-8-18.er7.internal"),
             (
+                "ec2-198-51-100-7.compute-1.amazonaws.com",
+                "me9-37-128-80-39.compute-1.amazonaws.com",
+            ),
+            (
                 "IP-10-20-30-40.EC2.Internal.",
                 "UG-10-93-8-18.ER7.Internal.",
             ),
         ] {
             assert_eq!(map_v2(name), want, "{name}");
         }
+    }
+
+    /// `*.compute-1.amazonaws.com` makes `ec2-198-51-100-7.compute-1.amazonaws.com` a
+    /// public suffix. Under `sagiri/v2` a label that a wildcard entry matches and that holds
+    /// an address is not kept: the address is mapped, the rest of the label is replaced and
+    /// the suffix to its right is kept.
+    #[test]
+    fn address_under_wildcard_suffix() {
+        let name = "ec2-198-51-100-7.compute-1.amazonaws.com";
+        assert!(psl::suffix_str(name) == Some(name), "a public suffix");
+        let out = map_v2(name);
+        let (first, rest) = out.split_once('.').unwrap();
+        assert_eq!(rest, "compute-1.amazonaws.com", "{out}");
+        let fake =
+            Pseudonymizer::new(&key_v2()).mimic("hostname", name.as_bytes(), "ec2-198-51-100-7");
+        let [a, b, c, d] = mapped_v2("198.51.100.7").octets();
+        assert_eq!(first, format!("{}-{a}-{b}-{c}-{d}", &fake[..3]), "{out}");
+        assert!(!first.starts_with("ec2-"), "{out}");
+        assert_eq!(read_back(&out), mapped_v2("198.51.100.7"));
+        // Case and a trailing dot do not change the mapping.
+        assert_eq!(
+            map_v2("EC2-198-51-100-7.Compute-1.AmazonAWS.com.").to_ascii_lowercase(),
+            format!("{out}.")
+        );
+        // A name below it keeps the seed of its labels; the address label is mapped too.
+        let below = map_v2(&format!("web.{name}"));
+        assert_eq!(below.split_once('.').unwrap().1, out);
+        // Other wildcard entries, and the leading-label notation whose last label the
+        // wildcard matches.
+        for (name, addr, kept) in [
+            ("host-203-0-113-5.kawasaki.jp", "203.0.113.5", "kawasaki.jp"),
+            ("node-198-51-100-2.nom.br", "198.51.100.2", "nom.br"),
+            (
+                "ip_192-0-2-10.compute-1.amazonaws.com",
+                "192.0.2.10",
+                "compute-1.amazonaws.com",
+            ),
+            (
+                "192.0.2.10.compute-1.amazonaws.com",
+                "192.0.2.10",
+                "compute-1.amazonaws.com",
+            ),
+        ] {
+            let out = map_v2(name);
+            assert_eq!(read_back(&out), mapped_v2(addr), "{name} -> {out}");
+            assert!(out.ends_with(&format!(".{kept}")), "{name} -> {out}");
+            assert_eq!(out.split('.').count(), name.split('.').count(), "{out}");
+        }
+        // A wildcard label without an address stays part of the suffix.
+        for name in [
+            "web.compute-1.amazonaws.com",
+            "v1-2-3-4-rc1.compute-1.amazonaws.com",
+        ] {
+            assert_eq!(map_v2(name), name);
+        }
+        // A kept address stays, the rest of its label is replaced.
+        let out = map_v2("ec2-127-0-0-1.compute-1.amazonaws.com");
+        assert!(out.ends_with("-127-0-0-1.compute-1.amazonaws.com"), "{out}");
+        assert!(!out.starts_with("ec2-"), "{out}");
+    }
+
+    /// Under `sagiri/v1`, and without the IPv4 rule, a name that is only a wildcard suffix
+    /// is kept whole, as before ticket 0076.
+    #[test]
+    fn address_under_wildcard_suffix_is_kept_under_v1() {
+        for name in [
+            "ec2-198-51-100-7.compute-1.amazonaws.com",
+            "EC2-198-51-100-7.Compute-1.AmazonAWS.com.",
+            "host-203-0-113-5.kawasaki.jp",
+        ] {
+            assert_eq!(map(name), name);
+            let e = Engine::new(Pseudonymizer::new(&key_v2()), vec![Box::new(HostnameRule)]);
+            assert_eq!(pseudonymize(name, &e.context()), name);
+        }
+        let out = map("web.ec2-198-51-100-7.compute-1.amazonaws.com");
+        assert!(
+            out.ends_with(".ec2-198-51-100-7.compute-1.amazonaws.com"),
+            "{out}"
+        );
     }
 
     /// Four labels before `in-addr.arpa` that are no address: the leading four labels are

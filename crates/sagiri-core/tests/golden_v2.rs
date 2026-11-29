@@ -212,6 +212,20 @@ fn address_in_name_vectors() {
     ]);
 }
 
+/// Under `sagiri/v2` a label that a wildcard entry of the public suffix list matches
+/// (`*.compute-1.amazonaws.com`) and that holds an address is replaced; the suffix to its
+/// right is kept (ticket 0076). The last line is the bare address.
+#[test]
+fn address_under_wildcard_suffix_vectors() {
+    check(&[
+        (
+            "ec2-198-51-100-7.compute-1.amazonaws.com",
+            "me9-37-128-80-39.compute-1.amazonaws.com",
+        ),
+        ("198.51.100.7", "37.128.80.39"),
+    ]);
+}
+
 /// Under `sagiri/v2` a label left of the last may hold `_`, which stays in place; a name
 /// with `_` right after `::` is code (ticket 0075). The bare name and the host of a URL
 /// get one replacement. A `_` before a dashed address ends a part as a `-` does.

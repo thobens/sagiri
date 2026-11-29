@@ -1,7 +1,7 @@
 ---
 id: "0076"
 title: Replace an IP address in a name that is only a wildcard public suffix
-status: todo
+status: done
 depends_on: ["0070"]
 ---
 
