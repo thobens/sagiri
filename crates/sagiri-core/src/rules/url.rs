@@ -287,6 +287,37 @@ mod tests {
     }
 
     #[test]
+    fn host_without_known_suffix_under_v2() {
+        let key =
+            Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(crate::key::Scheme::V2);
+        let e = Engine::new(Pseudonymizer::new(&key), default_rules());
+        let input = "http://payments.acme-prod:8080/health";
+        let out = e.obfuscate(input);
+        assert!(
+            !out.contains("payments") && !out.contains("acme-prod"),
+            "{out}"
+        );
+        let host = out
+            .strip_prefix("http://")
+            .and_then(|r| r.strip_suffix(":8080/health"))
+            .unwrap_or_else(|| panic!("{out}"));
+        let labels: Vec<&str> = host.split('.').collect();
+        assert_eq!(labels.len(), 2, "{out}");
+        assert!(labels[0].len() == 8 && labels[0].bytes().all(|b| b.is_ascii_lowercase()));
+        let (a, b) = labels[1].split_once('-').unwrap_or_else(|| panic!("{out}"));
+        assert!(
+            a.len() == 4 && a.bytes().all(|b| b.is_ascii_lowercase()),
+            "{out}"
+        );
+        assert!(
+            b.len() == 4 && b.bytes().all(|b| b.is_ascii_lowercase()),
+            "{out}"
+        );
+        assert!(e.obfuscate("http://www.acme.co.uk/").ends_with(".co.uk/"));
+        assert!(e.obfuscate("http://db01.corp/").ends_with(".corp/"));
+    }
+
+    #[test]
     fn trailing_punctuation() {
         let cases = [
             ("See https://git.acme.com/x.", "https://git.acme.com/x"),

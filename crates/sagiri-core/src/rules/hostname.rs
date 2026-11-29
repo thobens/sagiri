@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::key::Scheme;
 use crate::rule::{Context, Kind, Rule};
 
 /// Top-level domains that are also common file extensions or identifiers in code. A bare
@@ -154,8 +155,13 @@ fn has_known_suffix_lower(lower: &str) -> bool {
     lower.contains('.') && (has_internal_suffix(lower) || has_public_suffix(lower))
 }
 
-/// Maps a hostname to a fake one. The public suffix is kept, every other label is replaced
-/// by pseudo-text of the same shape, seeded by the name from that label to the end.
+/// Maps a hostname to a fake one. The suffix is kept, every other label is replaced by
+/// pseudo-text of the same shape, seeded by the name from that label to the end.
+///
+/// The kept suffix depends on the scheme of the key. Under `sagiri/v2` it is a known entry
+/// of the public suffix list or an internal suffix (see [`has_known_suffix`]); a name
+/// without one has every label replaced, the last one included. Under `sagiri/v1` the last
+/// label of a name the public suffix list does not know is kept as its suffix.
 ///
 /// The canonical form is the ASCII-lowercase name, so two spellings of one name get the
 /// same replacement, each keeping its case and trailing dot. Because each label is seeded
@@ -181,6 +187,21 @@ fn has_known_suffix_lower(lower: &str) -> bool {
 /// assert_eq!(fake.len(), "fileserver".len());
 /// assert_eq!(pseudonymize("FileServer", &ctx).to_lowercase(), fake);
 /// ```
+///
+/// Under `sagiri/v2` a name without a known suffix keeps none of its labels:
+///
+/// ```
+/// use sagiri_core::key::{Key, Scheme};
+/// use sagiri_core::rules::hostname::pseudonymize;
+/// # use sagiri_core::{engine::Engine, pseudo::Pseudonymizer, rules::default_rules};
+/// let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);
+/// # let engine = Engine::new(Pseudonymizer::new(&key), default_rules());
+/// let ctx = engine.context();
+///
+/// assert!(pseudonymize("www.acme.co.uk", &ctx).ends_with(".co.uk"));
+/// assert!(pseudonymize("db01.corp", &ctx).ends_with(".corp"));
+/// assert!(!pseudonymize("db01.acme", &ctx).ends_with(".acme"));
+/// ```
 pub fn pseudonymize(host: &str, ctx: &Context<'_>) -> String {
     if ctx.is_allowed(host) {
         return host.to_string();
@@ -194,7 +215,11 @@ pub fn pseudonymize(host: &str, ctx: &Context<'_>) -> String {
     if is_reserved(&lower) {
         return host.to_string();
     }
-    let suffix_len = if lower.contains('.') {
+    // Under `sagiri/v1` an unknown last label is kept as the suffix. From `sagiri/v2` on
+    // only a known suffix is kept; otherwise every label is replaced.
+    let keeps_suffix =
+        lower.contains('.') && (ctx.scheme() == Scheme::V1 || has_known_suffix_lower(&lower));
+    let suffix_len = if keeps_suffix {
         suffix_of(&lower).len()
     } else {
         0
@@ -460,6 +485,73 @@ mod tests {
         assert_eq!(rc, b);
         assert_ne!(la, lc);
         assert!(b.ends_with(".com") && b != "acme.com");
+    }
+
+    fn map_v2(host: &str) -> String {
+        let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);
+        let e = Engine::new(Pseudonymizer::new(&key), vec![Box::new(HostnameRule)]);
+        pseudonymize(host, &e.context())
+    }
+
+    fn same_shape(a: &str, b: &str) -> bool {
+        a.len() == b.len()
+            && a.bytes().zip(b.bytes()).all(|(x, y)| {
+                (x == y && !x.is_ascii_alphanumeric())
+                    || (x.is_ascii_lowercase() && y.is_ascii_lowercase())
+                    || (x.is_ascii_uppercase() && y.is_ascii_uppercase())
+                    || (x.is_ascii_digit() && y.is_ascii_digit())
+            })
+    }
+
+    #[test]
+    fn unknown_last_label_is_kept_under_v1() {
+        let out = map("payments.acme-prod");
+        assert!(out.ends_with(".acme-prod"), "{out}");
+        assert!(!out.starts_with("payments."), "{out}");
+    }
+
+    #[test]
+    fn unknown_last_label_is_replaced_under_v2() {
+        for host in [
+            "payments.acme-prod",
+            "db01.acme",
+            "jenkins.office.acme",
+            "Jenkins.Office.ACME.",
+        ] {
+            let out = map_v2(host);
+            assert!(same_shape(host, &out), "{host} -> {out}");
+            let lower = host.to_ascii_lowercase();
+            let fake = out.to_ascii_lowercase();
+            for label in lower.trim_end_matches('.').split('.') {
+                assert!(!fake.split('.').any(|l| l == label), "{host} -> {out}");
+            }
+        }
+        // Labels left of the last keep their seed: the parent domain shares its mapping.
+        let child = map_v2("jenkins.office.acme");
+        assert_eq!(child.split_once('.').unwrap().1, map_v2("office.acme"));
+        // Case and a trailing dot do not change the mapping.
+        assert_eq!(
+            map_v2("Jenkins.Office.ACME.").to_ascii_lowercase(),
+            format!("{child}.")
+        );
+    }
+
+    #[test]
+    fn known_suffix_is_kept_under_v2() {
+        for (host, suffix) in [
+            ("www.acme.co.uk", ".co.uk"),
+            ("db01.corp", ".corp"),
+            ("db-prod-01.corp.internal", ".internal"),
+            ("nas.home.arpa", ".home.arpa"),
+            ("ACME.github.io", ".github.io"),
+        ] {
+            let out = map_v2(host);
+            assert!(out.ends_with(suffix), "{host} -> {out}");
+            assert_ne!(out, host);
+        }
+        // A name that is only a known suffix stays as it is.
+        assert_eq!(map_v2("co.uk"), "co.uk");
+        assert_eq!(map_v2("home.arpa"), "home.arpa");
     }
 
     #[test]

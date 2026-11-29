@@ -1,7 +1,7 @@
 ---
 id: "0052"
 title: Replace the last label of a URL host that is no known suffix
-status: todo
+status: done
 depends_on: ["0071"]
 ---
 

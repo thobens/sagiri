@@ -181,6 +181,25 @@ fn url_vectors() {
     ]);
 }
 
+/// Under `sagiri/v2` a host keeps only a known suffix: a last label that is neither in the
+/// public suffix list nor an internal suffix is replaced like the others (ticket 0052).
+#[test]
+fn unknown_suffix_vectors() {
+    check(&[
+        (
+            "http://payments.acme-prod:8080/health",
+            "http://ezorudum.ezog-datu:8080/health",
+        ),
+        ("http://db01.acme/x", "http://ud53.ubot/x"),
+        (
+            "http://jenkins.office.acme/job/1",
+            "http://vavolef.unokag.ubot/job/1",
+        ),
+        ("http://www.acme.co.uk/", "http://zin.mama.co.uk/"),
+        ("http://db01.corp/", "http://vi84.corp/"),
+    ]);
+}
+
 #[test]
 fn email_vectors() {
     check(&[
