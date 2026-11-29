@@ -40,6 +40,20 @@ output.
   holds a `?` (or a `#`) before the next `scheme://` the rule detects, the query and the
   fragment of that rest are replaced as `replace_url` replaces them in a URL: each value
   through `ctx.nested`, falling back to `mimic`, allowed values kept (ticket 0042).
+
+  **Deviation (accepted in review).** Only the query values are reported, from a `?` that
+  comes before any `#` up to the next `#`, within the field up to the next `,`, `;` or `|`.
+  Each run of letters and digits in a value is its own finding, and the fragment is left
+  to the other rules. Reason: in the first review round a finding for the whole query or
+  the whole value started earlier than the matches of other rules and pushed them out of
+  the engine. Keys holding an IP address or a hostname, and phone numbers, card numbers or
+  terms that start inside a value and run on past it, lost the replacement they got on
+  `master`. The other rules only start a match after a boundary, so a run never pushes
+  one out. Costs:
+  - An allow entry for a whole value with punctuation does not keep it: with
+    `allow = ["build-2024"]`, `;x?v=build-2024` becomes `;x?v=ufova-5333`.
+  - Runs are derived on their own, so values that share a run show it: `abc-def` and
+    `abc-xyz` share `ife-`, and `?t=abc` in an ordinary URL gives `ife` as well.
 - The host or path in front of the `?` is left to the other rules, as today: the hostname
   rule still replaces `git.acme-corp.com` with its usual mapping.
 - A URL with a scheme in the next field is detected as today (0044).

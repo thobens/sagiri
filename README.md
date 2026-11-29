@@ -313,8 +313,10 @@ before, or no longer.
   `https://www.acme-corp.com;git.acme-corp.com/reset/abc123def456?token=s3cretvalue` the
   name and the token are replaced, and `reset/abc123def456` stays. A value with
   punctuation is replaced piece by piece, each run of letters and digits on its own, and
-  an allowed value is kept only where it has no punctuation. The fields after that one
-  stand alone: in `https://www.acme-corp.com;acme;x?token=s3cretvalue` the token stays.
+  an allowed value is kept only where it has no punctuation. A `#` before the `?` leaves
+  no query: in `https://www.acme-corp.com,x#frag?a=s3cretvalue` the value stays. The
+  fields after that one stand alone: in `https://www.acme-corp.com;acme;x?token=s3cretvalue`
+  the token stays.
 - **A URL host followed by a field with an `@`.** Everything before the last `@` of a
   URL's authority counts as its userinfo. In `https://www.acme-corp.com,info@acme-corp.com`
   nothing stays in the clear, but `www.acme-corp.com,info` is replaced as userinfo: the

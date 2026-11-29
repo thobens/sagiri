@@ -120,6 +120,9 @@ fn query_in_a_later_field_stays() {
     let www = e.obfuscate("https://www.acme-corp.com");
     let text = "https://www.acme-corp.com;acme;x?token=s3cretvalue";
     assert_eq!(e.obfuscate(text), format!("{www};acme;x?token=s3cretvalue"));
+    // A `#` before the `?` leaves no query.
+    let text = "https://www.acme-corp.com,x#frag?a=s3cretvalue";
+    assert_eq!(e.obfuscate(text), format!("{www},x#frag?a=s3cretvalue"));
 }
 
 /// Lines in which a wider query of the field after a cut URL pushed out values that the

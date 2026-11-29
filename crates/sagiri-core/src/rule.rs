@@ -21,7 +21,8 @@ pub(crate) const MAX_DEPTH: u8 = 8;
 pub enum Kind {
     /// A literal term from the user's config.
     Term,
-    /// A URL with a `scheme://` prefix.
+    /// A URL with a `scheme://` prefix, or a run of letters and digits in a query value of
+    /// the field after a URL that ends at a `,`, `;` or `|` in its host.
     Url,
     /// An email address.
     Email,
