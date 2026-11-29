@@ -343,6 +343,21 @@ mod tests {
             e.obfuscate(r"jane@acme.com\njoe@acme.com"),
             format!(r"{}\n{}", map("jane@acme.com"), map("joe@acme.com"))
         );
+        // An escaped backslash before `n` still counts as `\n`: the `n` of `njane` stays.
+        assert_eq!(found(r"\\njane@acme.com"), vec!["jane@acme.com"]);
+        assert_eq!(
+            e.obfuscate(r"\\njane@acme.com"),
+            format!(r"\\n{}", map("jane@acme.com"))
+        );
+        // An escape directly before `@` leaves an empty local part: no address. The
+        // hostname rule still replaces the domain.
+        assert!(found(r"\n@acme.com").is_empty());
+        let all = Engine::new(test_pseudo(), crate::rules::default_rules());
+        assert_eq!(
+            all.obfuscate(r"\n@acme.com"),
+            format!(r"\n@{}", all.obfuscate("acme.com"))
+        );
+        assert_ne!(all.obfuscate("acme.com"), "acme.com");
     }
 
     #[test]

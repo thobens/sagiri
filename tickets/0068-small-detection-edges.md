@@ -93,7 +93,7 @@ And:
   replacements: `my_build.acme-corp.com` gives `my_ovone.fase-efup.com` today, and
   `util.io` in `std::net_util.io` is reported today, with the same structure as
   `acme.com` in `my_acme.com`. Under a new scheme alone they need a scheme-aware
-  detection, and `Rule::detect` does not know the scheme. A follow-up ticket takes them.
+  detection, and `Rule::detect` does not know the scheme. Ticket 0075 (underscore in a host label under a scheme-aware detect) takes them.
 - **IPv6 host: after the port split, not before.** Deviating from the scope ("before the
   port rule is tried"), the whole host is tried as an IPv6 address only when the split
   into host and port does not give an address. So this part changes no replacement that

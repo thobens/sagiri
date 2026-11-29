@@ -202,10 +202,7 @@ fn replace_host_port(hostport: &str, ctx: &Context<'_>) -> String {
     // and still shows up in logs. Read as host and port, the rest does not parse; then the
     // whole host is the address. A split that gives an address (`2001:db8::17:80`) stays
     // address and port, as it always was.
-    if !port.is_empty()
-        && hostport.matches(':').count() >= 2
-        && host.parse::<Ipv6Addr>().is_err()
-        && hostport.parse::<Ipv6Addr>().is_ok()
+    if !port.is_empty() && host.parse::<Ipv6Addr>().is_err() && hostport.parse::<Ipv6Addr>().is_ok()
     {
         return ctx.nested(hostport);
     }
