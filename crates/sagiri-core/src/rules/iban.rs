@@ -80,10 +80,17 @@ fn candidates(text: &str, start: usize) -> Vec<usize> {
     }
     let mut ends = vec![first];
     let mut pos = first;
-    while pos + 1 < b.len() && b[pos] == b' ' && b[pos + 1].is_ascii_alphanumeric() {
-        let e = run_end(pos + 1);
-        let len = e - (pos + 1);
-        if len > 4 || e - start > MAX_LEN + 8 {
+    // Characters so far, a separator counting as one whatever its byte length.
+    let mut width = 4;
+    loop {
+        let sl = super::group_space_len(text, pos);
+        if sl == 0 || !b.get(pos + sl).is_some_and(u8::is_ascii_alphanumeric) {
+            break;
+        }
+        let e = run_end(pos + sl);
+        let len = e - (pos + sl);
+        width += 1 + len;
+        if len > 4 || width > MAX_LEN + 8 {
             break;
         }
         ends.push(e);
@@ -96,11 +103,14 @@ fn candidates(text: &str, start: usize) -> Vec<usize> {
     ends
 }
 
+/// `s` without group spaces, in upper case. Characters other than group spaces are ASCII
+/// in every candidate.
 fn canonical(s: &str) -> Vec<u8> {
-    s.bytes()
-        .filter(|&c| c != b' ')
-        .map(|c| c.to_ascii_uppercase())
-        .collect()
+    s.chars()
+        .filter(|&c| !super::is_group_space(c))
+        .collect::<String>()
+        .to_ascii_uppercase()
+        .into_bytes()
 }
 
 /// Detects and replaces IBANs.
@@ -186,7 +196,7 @@ impl Rule for IbanRule {
         original
             .chars()
             .map(|c| {
-                if c == ' ' {
+                if super::is_group_space(c) {
                     c
                 } else {
                     it.next().map_or(c, char::from)
@@ -240,6 +250,47 @@ mod tests {
                 assert_eq!(a.is_ascii_digit(), b.is_ascii_digit(), "{s} -> {r}");
                 assert_eq!(a.is_ascii_lowercase(), b.is_ascii_lowercase());
             }
+        }
+    }
+
+    const NUMBER: &str = "DE89 3704 0044 0532 0130 00";
+    const RULE: IbanRule = IbanRule;
+    const PREFIX: &str = "copied:\u{a0}";
+    const SUFFIX: &str = "\u{a0}end";
+
+    /// `number` with every ASCII space replaced by `space`, inside a sentence. Returns the
+    /// text and the byte range of the number in it.
+    fn spaced_with(number: &str, space: char) -> (String, std::ops::Range<usize>) {
+        let n = number.replace(' ', &space.to_string());
+        let text = format!("{PREFIX}{n}{SUFFIX}");
+        (text, PREFIX.len()..PREFIX.len() + n.len())
+    }
+
+    #[test]
+    fn no_break_space_is_a_separator() {
+        for space in ['\u{a0}', '\u{202f}'] {
+            let (text, range) = spaced_with(NUMBER, space);
+            let got = RULE.detect(&text);
+            assert_eq!(got, vec![range.clone()], "U+{:04X}", u32::from(space));
+            assert!(text.is_char_boundary(range.start) && text.is_char_boundary(range.end));
+            let f = engine().analyze(&text);
+            assert_eq!(f.len(), 1, "U+{:04X}", u32::from(space));
+            assert_eq!(f[0].span, range);
+        }
+    }
+
+    #[test]
+    fn no_break_space_maps_like_a_space() {
+        let e = engine();
+        let plain = e.obfuscate(NUMBER);
+        assert_ne!(plain, NUMBER);
+        for space in ['\u{a0}', '\u{202f}'] {
+            let n = NUMBER.replace(' ', &space.to_string());
+            let out = e.obfuscate(&n);
+            // The separators of the original stay.
+            assert_eq!(out.matches(space).count(), n.matches(space).count());
+            assert!(!out.contains(' '));
+            assert_eq!(out.replace(space, " "), plain, "U+{:04X}", u32::from(space));
         }
     }
 

@@ -106,10 +106,19 @@ fn luhn_check_digit(d_without_last: &[u8]) -> u8 {
     b'0' + ((10 - luhn_sum(&v, true) % 10) % 10) as u8
 }
 
+/// Byte length of a group separator at `at`: a group space or a hyphen. 0 if none.
+fn separator_len(text: &str, at: usize) -> usize {
+    if text.as_bytes().get(at) == Some(&b'-') {
+        1
+    } else {
+        super::group_space_len(text, at)
+    }
+}
+
 /// The maximal run of digit groups starting at `start`: either one digit run (the
 /// contiguous form), or a first group of exactly 4 digits followed by groups of 3-6
-/// digits, joined by single spaces or single hyphens (one style per number). Returns the
-/// end offset and the digit count.
+/// digits, joined by single spaces (ASCII, no-break or narrow no-break) or single
+/// hyphens, one separator throughout. Returns the end offset and the digit count.
 fn run_from(text: &str, start: usize) -> (usize, usize) {
     let b = text.as_bytes();
     let digit_run = |from: usize| {
@@ -124,18 +133,22 @@ fn run_from(text: &str, start: usize) -> (usize, usize) {
     if digits != 4 {
         return (end, digits);
     }
-    let mut sep: Option<u8> = None;
-    while end + 1 < b.len()
-        && (b[end] == b' ' || b[end] == b'-')
-        && sep.is_none_or(|s| s == b[end])
-        && b[end + 1].is_ascii_digit()
-    {
-        let ge = digit_run(end + 1);
-        if !(3..=6).contains(&(ge - end - 1)) {
+    let mut sep: Option<&[u8]> = None;
+    loop {
+        let sl = separator_len(text, end);
+        if sl == 0 {
             break;
         }
-        sep = Some(b[end]);
-        digits += ge - end - 1;
+        let this = &b[end..end + sl];
+        if sep.is_some_and(|s| s != this) || !b.get(end + sl).is_some_and(u8::is_ascii_digit) {
+            break;
+        }
+        let ge = digit_run(end + sl);
+        if !(3..=6).contains(&(ge - end - sl)) {
+            break;
+        }
+        sep = Some(this);
+        digits += ge - end - sl;
         end = ge;
     }
     (end, digits)
@@ -283,6 +296,61 @@ mod tests {
                 }
             }
             assert_ne!(digits(r), digits(s));
+        }
+    }
+
+    const NUMBER: &str = "4111 1111 1111 1111";
+    const RULE: PaymentCardRule = PaymentCardRule;
+    const PREFIX: &str = "copied:\u{a0}";
+    const SUFFIX: &str = "\u{a0}end";
+
+    /// `number` with every ASCII space replaced by `space`, inside a sentence. Returns the
+    /// text and the byte range of the number in it.
+    fn spaced_with(number: &str, space: char) -> (String, std::ops::Range<usize>) {
+        let n = number.replace(' ', &space.to_string());
+        let text = format!("{PREFIX}{n}{SUFFIX}");
+        (text, PREFIX.len()..PREFIX.len() + n.len())
+    }
+
+    #[test]
+    fn no_break_space_is_a_separator() {
+        for space in ['\u{a0}', '\u{202f}'] {
+            let (text, range) = spaced_with(NUMBER, space);
+            let got = RULE.detect(&text);
+            assert_eq!(got, vec![range.clone()], "U+{:04X}", u32::from(space));
+            assert!(text.is_char_boundary(range.start) && text.is_char_boundary(range.end));
+            let f = engine().analyze(&text);
+            assert_eq!(f.len(), 1, "U+{:04X}", u32::from(space));
+            assert_eq!(f[0].span, range);
+        }
+    }
+
+    #[test]
+    fn no_break_space_maps_like_a_space() {
+        let e = engine();
+        let plain = e.obfuscate(NUMBER);
+        assert_ne!(plain, NUMBER);
+        for space in ['\u{a0}', '\u{202f}'] {
+            let n = NUMBER.replace(' ', &space.to_string());
+            let out = e.obfuscate(&n);
+            // The separators of the original stay.
+            assert_eq!(out.matches(space).count(), n.matches(space).count());
+            assert!(!out.contains(' '));
+            assert_eq!(out.replace(space, " "), plain, "U+{:04X}", u32::from(space));
+        }
+    }
+
+    #[test]
+    fn mixed_spaces_are_not_reported() {
+        let e = engine();
+        for s in [
+            "4111 1111\u{a0}1111 1111",
+            "4111\u{a0}1111\u{a0}1111 1111",
+            "4111\u{a0}1111\u{202f}1111\u{a0}1111",
+            "4111\u{202f}1111-1111\u{202f}1111",
+        ] {
+            assert!(e.analyze(s).is_empty(), "{s:?}");
+            assert!(PaymentCardRule.detect(s).is_empty(), "{s:?}");
         }
     }
 

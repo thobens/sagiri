@@ -82,10 +82,11 @@ fn parse(text: &str, start: usize) -> Option<Parsed> {
     let mut pos = first_end;
     let mut groups = 0;
     loop {
-        let q = if matches!(b.get(pos), Some(b' ' | b'-' | b'.')) {
+        // One separator: a group space (ASCII, no-break or narrow no-break), `-` or `.`.
+        let q = if matches!(b.get(pos), Some(b'-' | b'.')) {
             pos + 1
         } else {
-            pos
+            pos + super::group_space_len(text, pos)
         };
         match b.get(q) {
             Some(b'(') => {
@@ -252,6 +253,47 @@ mod tests {
             assert_eq!(d_in[..cc], d_out[..cc], "{input}");
             assert!((b'2'..=b'9').contains(&d_out.as_bytes()[cc]), "{input}");
             assert_eq!(e.obfuscate(input), input.replace(number, r), "{input}");
+        }
+    }
+
+    const NUMBER: &str = "+41 79 123 45 67";
+    const RULE: PhoneRule = PhoneRule;
+    const PREFIX: &str = "copied:\u{a0}";
+    const SUFFIX: &str = "\u{a0}end";
+
+    /// `number` with every ASCII space replaced by `space`, inside a sentence. Returns the
+    /// text and the byte range of the number in it.
+    fn spaced_with(number: &str, space: char) -> (String, std::ops::Range<usize>) {
+        let n = number.replace(' ', &space.to_string());
+        let text = format!("{PREFIX}{n}{SUFFIX}");
+        (text, PREFIX.len()..PREFIX.len() + n.len())
+    }
+
+    #[test]
+    fn no_break_space_is_a_separator() {
+        for space in ['\u{a0}', '\u{202f}'] {
+            let (text, range) = spaced_with(NUMBER, space);
+            let got = RULE.detect(&text);
+            assert_eq!(got, vec![range.clone()], "U+{:04X}", u32::from(space));
+            assert!(text.is_char_boundary(range.start) && text.is_char_boundary(range.end));
+            let f = engine().analyze(&text);
+            assert_eq!(f.len(), 1, "U+{:04X}", u32::from(space));
+            assert_eq!(f[0].span, range);
+        }
+    }
+
+    #[test]
+    fn no_break_space_maps_like_a_space() {
+        let e = engine();
+        let plain = e.obfuscate(NUMBER);
+        assert_ne!(plain, NUMBER);
+        for space in ['\u{a0}', '\u{202f}'] {
+            let n = NUMBER.replace(' ', &space.to_string());
+            let out = e.obfuscate(&n);
+            // The separators of the original stay.
+            assert_eq!(out.matches(space).count(), n.matches(space).count());
+            assert!(!out.contains(' '));
+            assert_eq!(out.replace(space, " "), plain, "U+{:04X}", u32::from(space));
         }
     }
 

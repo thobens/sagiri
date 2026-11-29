@@ -14,6 +14,25 @@ pub mod phone;
 pub mod term;
 pub mod url;
 
+/// The spaces that may stand between the groups of a number: ASCII space, U+00A0
+/// (no-break space) and U+202F (narrow no-break space).
+const GROUP_SPACES: [&str; 3] = [" ", "\u{a0}", "\u{202f}"];
+
+/// Byte length of a group space at byte offset `at` of `text`, or 0 if there is none.
+/// The length keeps a caller that walks bytes on character boundaries.
+pub(crate) fn group_space_len(text: &str, at: usize) -> usize {
+    let rest = text.as_bytes().get(at..).unwrap_or_default();
+    GROUP_SPACES
+        .iter()
+        .find(|s| rest.starts_with(s.as_bytes()))
+        .map_or(0, |s| s.len())
+}
+
+/// True if `c` is a group space.
+pub(crate) fn is_group_space(c: char) -> bool {
+    matches!(c, ' ' | '\u{a0}' | '\u{202f}')
+}
+
 /// All built-in rules, in `Kind` order: url, email, ipv4, ipv6, hostname,
 /// `payment_card`, iban, phone. The term rule is not included: it needs the user's terms
 /// and is built with [`term::TermRule::new`].

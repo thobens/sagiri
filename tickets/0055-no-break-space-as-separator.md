@@ -1,7 +1,7 @@
 ---
 id: "0055"
 title: Accept a no-break space between the groups of a number
-status: todo
+status: done
 depends_on: ["0008", "0009"]
 ---
 
