@@ -212,6 +212,27 @@ fn address_in_name_vectors() {
     ]);
 }
 
+/// Under `sagiri/v2` a label left of the last may hold `_`, which stays in place; a name
+/// with `_` right after `::` is code (ticket 0075). The bare name and the host of a URL
+/// get one replacement. A `_` before a dashed address ends a part as a `-` does.
+#[test]
+fn underscore_vectors() {
+    check(&[
+        ("my_build.acme-corp.com", "pa_tezak.redo-obud.com"),
+        (
+            "http://my_build.acme-corp.com/",
+            "http://pa_tezak.redo-obud.com/",
+        ),
+        ("_ldap._tcp.acme-corp.com", "_ldap._daz.redo-obud.com"),
+        (
+            "build.acme-corp.com_backup.tar.gz",
+            "isisa.redo-obud.com_backup.tar.gz",
+        ),
+        ("std::net_util.io", "std::net_util.io"),
+        ("ip_10-20-30-40.ec2.internal", "tu_10-93-8-18.er7.internal"),
+    ]);
+}
+
 #[test]
 fn email_vectors() {
     check(&[

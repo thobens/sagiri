@@ -317,6 +317,8 @@ pub trait Rule: Send + Sync {
     fn kind(&self) -> Kind;
     /// Byte ranges in `text` that this rule wants to replace. Already validated.
     fn detect(&self, text: &str) -> Vec<std::ops::Range<usize>>;
+    /// `detect` for a key of `scheme`; the engine calls this. 0075; default `detect`.
+    fn detect_for(&self, text: &str, scheme: Scheme) -> Vec<std::ops::Range<usize>> { .. }
     /// Replacement for one matched string.
     fn replace(&self, original: &str, ctx: &Context<'_>) -> String;
     /// True if `replace` calls `Context::nested`. 0054; default false.

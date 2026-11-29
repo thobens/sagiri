@@ -115,7 +115,8 @@ impl Kind {
 
 /// A detector and replacer for one kind of value.
 ///
-/// The [`Engine`] calls [`detect`](Self::detect) on the whole text,
+/// The [`Engine`] calls [`detect_for`](Self::detect_for), which is
+/// [`detect`](Self::detect) unless the rule overrides it, on the whole text,
 /// resolves overlaps between all rules, and calls [`replace`](Self::replace) for every
 /// range it keeps. A rule decides what a value is and what replaces it; the engine
 /// decides which match wins.
@@ -199,6 +200,57 @@ pub trait Rule: Send + Sync {
     /// text. Ranges may overlap and come in any order. The engine ignores a range that is
     /// empty, out of bounds, not on character boundaries or contains a line break.
     fn detect(&self, text: &str) -> Vec<Range<usize>>;
+    /// Byte ranges in `text` that this rule wants to replace for a key of `scheme`. The
+    /// [`Engine`] calls this method, with the scheme of its key; the default is
+    /// [`detect`](Self::detect).
+    ///
+    /// A rule whose detection changed under a newer scheme overrides it, so that a key of
+    /// an older scheme keeps what is detected, and `detect` stays the detection of
+    /// [`Scheme::V1`].
+    ///
+    /// ```
+    /// use std::ops::Range;
+    /// use sagiri_core::engine::Engine;
+    /// use sagiri_core::key::{Key, Scheme};
+    /// use sagiri_core::pseudo::Pseudonymizer;
+    /// use sagiri_core::rule::{Context, Kind, Rule};
+    ///
+    /// /// Finds "secret", and since `sagiri/v2` also "Secret".
+    /// struct Secret;
+    ///
+    /// impl Rule for Secret {
+    ///     fn kind(&self) -> Kind {
+    ///         Kind::Term
+    ///     }
+    ///     fn detect(&self, text: &str) -> Vec<Range<usize>> {
+    ///         self.detect_for(text, Scheme::V1)
+    ///     }
+    ///     fn detect_for(&self, text: &str, scheme: Scheme) -> Vec<Range<usize>> {
+    ///         let lower;
+    ///         let text = if scheme >= Scheme::V2 {
+    ///             lower = text.to_ascii_lowercase();
+    ///             &lower
+    ///         } else {
+    ///             text
+    ///         };
+    ///         text.match_indices("secret").map(|(i, m)| i..i + m.len()).collect()
+    ///     }
+    ///     fn replace(&self, original: &str, ctx: &Context<'_>) -> String {
+    ///         ctx.pseudo().mimic("secret", original.as_bytes(), original)
+    ///     }
+    /// }
+    ///
+    /// let bytes: [u8; 32] = std::array::from_fn(|i| i as u8);
+    /// let v1 = Engine::new(Pseudonymizer::new(&Key::from_bytes(bytes)), vec![Box::new(Secret)]);
+    /// let key = Key::from_bytes(bytes).with_scheme(Scheme::V2);
+    /// let v2 = Engine::new(Pseudonymizer::new(&key), vec![Box::new(Secret)]);
+    /// assert_eq!(v1.analyze("Secret secret").len(), 1);
+    /// assert_eq!(v2.analyze("Secret secret").len(), 2);
+    /// ```
+    fn detect_for(&self, text: &str, scheme: Scheme) -> Vec<Range<usize>> {
+        let _ = scheme;
+        self.detect(text)
+    }
     /// Replacement for one matched string.
     ///
     /// `original` is the text of one range from [`detect`](Self::detect). The same

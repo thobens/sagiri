@@ -86,8 +86,19 @@ pub(crate) const MAX_NAME_LEN: usize = 253;
 
 const LABEL: &str = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?";
 
+/// A label that may also hold `_` where it may hold `-`: not as its first or last
+/// character.
+const LABEL_UNDERSCORE: &str = r"[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?";
+
+/// Candidate names under `sagiri/v1`: labels of letters, digits and `-`.
 static CHAIN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"{LABEL}(?:\.{LABEL})+")).expect("regex"));
+
+/// Candidate names from `sagiri/v2` on: every label but the last may hold `_`. The last
+/// label has none, so a name followed by `_` (`acme.com_old`) ends where it ends under
+/// `sagiri/v1`.
+static CHAIN_UNDERSCORE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"(?:{LABEL_UNDERSCORE}\.)+{LABEL}")).expect("regex"));
 
 fn in_list(list: &[&str], s: &str) -> bool {
     list.binary_search(&s).is_ok()
@@ -375,15 +386,23 @@ fn address_labels(lower: &str, head_count: usize, ctx: &Context<'_>) -> Vec<Opti
 /// The first IPv4 address inside one label written as four numbers joined by `-`: its
 /// byte range in `label` and its octets. Each number is a whole part of the label between
 /// its start, its end and single `-`: `node-10-20-30-40` holds one, `v1-2-3-4-rc1` none.
+/// A `_` ends a part as a `-` does, but does not join the numbers: `ip_10-20-30-40` holds
+/// one, `ip_10_20_30_40` none.
 fn dashed_address(label: &str) -> Option<(Range<usize>, [u8; 4])> {
+    // (start, part, the separator before it).
     let mut parts = Vec::new();
     let mut start = 0;
-    for part in label.split('-') {
-        parts.push((start, part));
+    let mut sep = None;
+    for part in label.split(['-', '_']) {
+        parts.push((start, part, sep));
+        sep = label[start + part.len()..].chars().next();
         start += part.len() + 1;
     }
     parts.windows(4).find_map(|w| {
-        let texts: Vec<&str> = w.iter().map(|&(_, p)| p).collect();
+        if w[1..].iter().any(|&(_, _, sep)| sep != Some('-')) {
+            return None;
+        }
+        let texts: Vec<&str> = w.iter().map(|&(_, p, _)| p).collect();
         let octets = parse_octets(&texts)?;
         Some((w[0].0..w[3].0 + w[3].1.len(), octets))
     })
@@ -395,6 +414,21 @@ fn dashed_address(label: &str) -> Option<(Range<usize>, [u8; 4])> {
 /// and replaces it with [`pseudonymize`]. Names that are common in code, such as
 /// `std.io`, and names whose last label is also a common file extension or identifier,
 /// such as `.rs` or `.py`, are left alone.
+///
+/// For a key under `sagiri/v2` a label other than the last may hold `_` (see
+/// [`Rule::detect_for`]); [`Rule::detect`] is the detection of `sagiri/v1`, where a name
+/// starts after a `_`.
+///
+/// ```
+/// use sagiri_core::key::Scheme;
+/// use sagiri_core::rule::Rule;
+/// use sagiri_core::rules::hostname::HostnameRule;
+///
+/// let text = "my_build.acme-corp.com";
+/// assert_eq!(HostnameRule.detect(text), vec![3..text.len()]);
+/// assert_eq!(HostnameRule.detect_for(text, Scheme::V2), vec![0..text.len()]);
+/// assert!(HostnameRule.detect_for("std::net_util.io", Scheme::V2).is_empty());
+/// ```
 pub struct HostnameRule;
 
 /// The length of the escape that `text[start..]` continues, if any: 1 for the `n`, `t` or
@@ -412,9 +446,9 @@ pub(crate) fn backslash_escape_len(text: &str, start: usize) -> usize {
 /// Candidate chains as (start, end, starts right after an escape). A `%XX` escape or one
 /// of the backslash escapes `\n`, `\t` and `\r` directly before a chain is a boundary: the
 /// chain starts after it.
-fn chains(text: &str) -> Vec<(usize, usize, bool)> {
+fn chains(text: &str, chain: &Regex) -> Vec<(usize, usize, bool)> {
     let mut out = Vec::new();
-    for m in CHAIN.find_iter(text) {
+    for m in chain.find_iter(text) {
         let (start, end) = (m.start(), m.end());
         let percent = start > 0
             && text.as_bytes()[start - 1] == b'%'
@@ -425,7 +459,7 @@ fn chains(text: &str) -> Vec<(usize, usize, bool)> {
             backslash_escape_len(text, start)
         };
         if skip > 0 {
-            if let Some(sub) = CHAIN.find(&text[start + skip..end]) {
+            if let Some(sub) = chain.find(&text[start + skip..end]) {
                 out.push((start + skip + sub.start(), end, sub.start() == 0));
             }
         } else {
@@ -433,6 +467,34 @@ fn chains(text: &str) -> Vec<(usize, usize, bool)> {
         }
     }
     out
+}
+
+/// The lengths of the prefixes of the candidate `chain` that end right before the first
+/// `_` of a label and are candidates themselves, longest first.
+fn underscore_cuts(chain: &str) -> impl Iterator<Item = usize> + '_ {
+    let mut cuts: Vec<usize> = Vec::new();
+    let mut label_start = 0;
+    for (i, b) in chain.bytes().enumerate() {
+        match b {
+            b'.' => label_start = i + 1,
+            b'_' if !chain[label_start..i].contains('_') => cuts.push(i),
+            _ => {}
+        }
+    }
+    cuts.into_iter().rev().filter(move |&len| {
+        CHAIN_UNDERSCORE
+            .find(&chain[..len])
+            .is_some_and(|m| m.start() == 0 && m.end() == len)
+    })
+}
+
+/// True if `before` ends in `::` after a letter, a digit or `_`: what follows is a path
+/// in code (`std::net_util.io`, `acme::db.io`), not a name.
+fn after_path_separator(before: &str) -> bool {
+    before
+        .strip_suffix("::")
+        .and_then(|b| b.chars().next_back())
+        .is_some_and(|c| c.is_alphanumeric() || c == '_')
 }
 
 fn is_alpha_label(label: &str) -> bool {
@@ -537,43 +599,86 @@ pub(crate) fn shorten(
     }
 }
 
+/// The name that the candidate `text[start..end]` holds, if any: the candidate or, for a
+/// file name, the part of it before the tail (see [`shorten`]). `after_escape`: the
+/// candidate starts right after an escape, so a letter before it is no boundary.
+fn name_in_chain(text: &str, start: usize, end: usize, after_escape: bool) -> Option<Range<usize>> {
+    if !after_escape
+        && text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric)
+    {
+        return None;
+    }
+    let after = text[end..].chars().next();
+    if after.is_some_and(char::is_alphanumeric) {
+        return None;
+    }
+    let chain = &text[start..end];
+    if chain.split('.').any(|l| l.len() > 63) {
+        return None;
+    }
+    let paren = after == Some('(');
+    // Lower-cased once, when the candidate is first short enough to be a name.
+    let mut lower: Option<String> = None;
+    // A word is not dropped before `(`: `self.data.error(x)` is code.
+    let len = shorten(chain, !paren, |cand, shortened| {
+        if cand.len() > MAX_NAME_LEN {
+            return false;
+        }
+        let l = lower.get_or_insert_with(|| cand.to_ascii_lowercase());
+        accepted(&l[..cand.len()], shortened, paren)
+    })?;
+    Some(start..start + len)
+}
+
 impl Rule for HostnameRule {
     fn kind(&self) -> Kind {
         Kind::Hostname
     }
 
     fn detect(&self, text: &str) -> Vec<Range<usize>> {
+        self.detect_for(text, Scheme::V1)
+    }
+
+    /// From `sagiri/v2` on, a label left of the last may hold `_` where it may hold `-`.
+    ///
+    /// A candidate with a `_` that is no name is cut before a `_`, from the right, until
+    /// a name is left (`build.acme-corp.com` in `build.acme-corp.com_backup.tar.gz`). A
+    /// name with a `_` directly after `::` that follows a letter, a digit or `_`
+    /// (`std::net_util.io`) is a path in code and not reported. If no cut gives a name,
+    /// the candidate is looked at as under `sagiri/v1`, unless it follows such a `::`.
+    fn detect_for(&self, text: &str, scheme: Scheme) -> Vec<Range<usize>> {
         let mut out = Vec::new();
-        for (start, end, after_escape) in chains(text) {
-            if !after_escape
-                && text[..start]
-                    .chars()
-                    .next_back()
-                    .is_some_and(char::is_alphanumeric)
-            {
-                continue;
+        if scheme == Scheme::V1 {
+            for (start, end, after_escape) in chains(text, &CHAIN) {
+                out.extend(name_in_chain(text, start, end, after_escape));
             }
-            let after = text[end..].chars().next();
-            if after.is_some_and(char::is_alphanumeric) {
-                continue;
-            }
+            return out;
+        }
+        // The `sagiri/v1` candidates, computed once a candidate needs them.
+        let mut plain: Option<Vec<(usize, usize, bool)>> = None;
+        for (start, end, after_escape) in chains(text, &CHAIN_UNDERSCORE) {
             let chain = &text[start..end];
-            if chain.split('.').any(|l| l.len() > 63) {
+            if !chain.contains('_') {
+                out.extend(name_in_chain(text, start, end, after_escape));
                 continue;
             }
-            let paren = after == Some('(');
-            // Lower-cased once, when the candidate is first short enough to be a name.
-            let mut lower: Option<String> = None;
-            // A word is not dropped before `(`: `self.data.error(x)` is code.
-            let len = shorten(chain, !paren, |cand, shortened| {
-                if cand.len() > MAX_NAME_LEN {
-                    return false;
+            let code = after_path_separator(&text[..start]);
+            let name = std::iter::once(chain.len())
+                .chain(underscore_cuts(chain))
+                .find_map(|len| name_in_chain(text, start, start + len, after_escape));
+            match name {
+                Some(range) if code && text[range.clone()].contains('_') => {}
+                Some(range) => out.push(range),
+                None if code => {}
+                None => {
+                    let plain = plain.get_or_insert_with(|| chains(text, &CHAIN));
+                    for &(s, e, esc) in plain.iter().filter(|&&(s, e, _)| start <= s && e <= end) {
+                        out.extend(name_in_chain(text, s, e, esc));
+                    }
                 }
-                let l = lower.get_or_insert_with(|| cand.to_ascii_lowercase());
-                accepted(&l[..cand.len()], shortened, paren)
-            });
-            if let Some(len) = len {
-                out.push(start..start + len);
             }
         }
         out
@@ -738,7 +843,7 @@ mod tests {
         if let Some(addr) = labels.get(..4).and_then(strict) {
             return Some(addr);
         }
-        let parts: Vec<&str> = labels[0].split('-').collect();
+        let parts: Vec<&str> = labels[0].split(['-', '_']).collect();
         parts.windows(4).find_map(strict)
     }
 
@@ -760,6 +865,8 @@ mod tests {
             ("node-10-20-30-40.acme-corp.com", "10.20.30.40"),
             ("ip-10-192-255-10-2.ec2.internal", "10.192.255.10"),
             ("10-20-30-40-db.acme-corp.com", "10.20.30.40"),
+            ("ip_10-20-30-40.ec2.internal", "10.20.30.40"),
+            ("my_build-10-20-30-40.acme-corp.com", "10.20.30.40"),
         ] {
             let out = map_v2(name);
             assert_eq!(read_back(&out), mapped_v2(addr), "{name} -> {out}");
@@ -959,7 +1066,18 @@ mod tests {
             dashed_address("300-192-255-10-2"),
             Some((4..16, [192, 255, 10, 2]))
         );
+        // A `_` ends a part, but does not join the numbers.
+        assert_eq!(
+            dashed_address("ip_10-20-30-40_a"),
+            Some((3..14, [10, 20, 30, 40]))
+        );
+        assert_eq!(
+            dashed_address("1_10-20-30-40"),
+            Some((2..13, [10, 20, 30, 40]))
+        );
         for label in [
+            "ip_10_20_30_40",
+            "10-20_30-40",
             "v1-2-3-4-rc1",
             "1-2-3-4x",
             "1-2-3",
@@ -1092,10 +1210,155 @@ mod tests {
 
     #[test]
     fn identifiers_stay_untouched() {
-        // `std::net_util.io` moved out of ticket 0068 with the underscore part: `util.io`
-        // after `_` is reported under `sagiri/v1`, as `acme.com` in `my_acme.com` is.
+        // Under `sagiri/v1` `util.io` after `_` in `std::net_util.io` is reported, as
+        // `acme.com` in `my_acme.com` is (pinned by `underscore_under_v1_is_unchanged`).
         for text in ["snake_case.rs", "my_module.py", "foo_bar.name"] {
             assert!(found(text).is_empty(), "{text}");
+        }
+        for text in [
+            "snake_case.rs",
+            "my_module.py",
+            "foo_bar.name",
+            "std::net_util.io",
+            "use std::net_util.io;",
+            "crate_a::net_util.io",
+            "std::io::net_util.io",
+            "__init__.py",
+        ] {
+            assert!(found_v2(text).is_empty(), "{text}: {:?}", found_v2(text));
+            assert_eq!(engine_v2().obfuscate(text), text);
+        }
+    }
+
+    /// The detection of the rule under `sagiri/v2`.
+    fn found_v2(text: &str) -> Vec<&str> {
+        HostnameRule
+            .detect_for(text, Scheme::V2)
+            .into_iter()
+            .map(|r| &text[r])
+            .collect()
+    }
+
+    fn engine_v2() -> Engine {
+        let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);
+        Engine::new(Pseudonymizer::new(&key), vec![Box::new(HostnameRule)])
+    }
+
+    #[test]
+    fn underscore_is_part_of_a_label() {
+        let name = "my_build.acme-corp.com";
+        assert_eq!(found_v2(name), vec![name]);
+        let e = engine_v2();
+        let f = e.analyze(name);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].span, 0..name.len());
+        let out = e.obfuscate(name);
+        // The `_` stays in place like a `-`, the label keeps its shape, and the parent
+        // keeps the replacement it has on its own.
+        assert!(same_shape(name, &out), "{out}");
+        assert_eq!(out.find('_'), Some(2), "{out}");
+        assert_eq!(out, pseudonymize(name, &e.context()));
+        assert_eq!(out.split_once('.').unwrap().1, e.obfuscate("acme-corp.com"));
+        assert!(!out.starts_with("my_"), "{out}");
+        // Case does not change the mapping; the `_` is part of the seed as written.
+        assert_eq!(
+            e.obfuscate("MY_BUILD.acme-corp.com").to_ascii_lowercase(),
+            out
+        );
+        assert_ne!(e.obfuscate("my-build.acme-corp.com").replace('-', "_"), out);
+        // An `_` may stand where a `-` may: inside a label of any position but the last.
+        for (text, want) in [
+            (
+                "db_primary.corp.acme-corp.co.uk",
+                "db_primary.corp.acme-corp.co.uk",
+            ),
+            ("a.b_c.acme-corp.com", "a.b_c.acme-corp.com"),
+            ("svc__x.acme-corp.net", "svc__x.acme-corp.net"),
+            ("x my_build.acme-corp.com, y", "my_build.acme-corp.com"),
+            ("build_01.acme-corp.com.log", "build_01.acme-corp.com"),
+            (r"\nmy_build.acme-corp.com", "my_build.acme-corp.com"),
+            ("%5Fmy_build.acme-corp.com", "my_build.acme-corp.com"),
+            // Not first in a label: the name starts after it, as under `sagiri/v1`.
+            ("_dmarc.acme-corp.com", "dmarc.acme-corp.com"),
+            ("_ldap._tcp.acme-corp.com", "tcp.acme-corp.com"),
+            // Not in the last label: the name ends before it, as under `sagiri/v1`.
+            ("acme-corp.com_old", "acme-corp.com"),
+            ("a_b.c_d.acme-corp.com_e", "a_b.c_d.acme-corp.com"),
+        ] {
+            assert_eq!(found_v2(text), vec![want], "{text}");
+        }
+    }
+
+    #[test]
+    fn underscore_candidate_that_is_no_name_is_cut() {
+        // `build.acme-corp.com_backup.tar.gz` is one candidate under `sagiri/v2`, and no
+        // name; cut before the `_` it is the name that `sagiri/v1` finds.
+        for text in [
+            "build.acme-corp.com_backup.tar.gz",
+            "build.acme-corp.com_old.log",
+            "std::build.acme-corp.com_backup.tar.gz",
+        ] {
+            assert_eq!(found(text), vec!["build.acme-corp.com"], "{text}");
+            assert_eq!(found_v2(text), vec!["build.acme-corp.com"], "{text}");
+        }
+        // A cut keeps the `_` of the labels before it.
+        assert_eq!(
+            found("x_build.acme-corp.com_old.log"),
+            vec!["build.acme-corp.com"]
+        );
+        assert_eq!(
+            found_v2("x_build.acme-corp.com_old.log"),
+            vec!["x_build.acme-corp.com"]
+        );
+        // Without a name in any cut, the candidate is looked at as under `sagiri/v1`: here
+        // the first label is longer than 63 bytes with its `_`, and not without.
+        let text = format!("{}_build.acme-corp.com", "a".repeat(60));
+        assert_eq!(found(&text), vec!["build.acme-corp.com"]);
+        assert_eq!(found_v2(&text), found(&text));
+    }
+
+    #[test]
+    fn underscore_name_after_a_path_separator_is_code() {
+        // A name with `_` after `::` is code, and nothing of it is reported, also not the
+        // part that `sagiri/v1` reports.
+        for text in [
+            "ns::my_build.acme-corp.com",
+            "std::net_util.io_backup.tar.gz",
+            "std::foo_bar.acme-corp.com.vhost_x.acme-corp.com.log",
+        ] {
+            assert!(found_v2(text).is_empty(), "{text}: {:?}", found_v2(text));
+            assert!(!found(text).is_empty(), "{text}");
+        }
+        // A name without `_` after `::` is a name, as under `sagiri/v1`.
+        assert_eq!(found_v2("acme::db.acme-corp.com"), vec!["db.acme-corp.com"]);
+        // `::` counts only after a letter, a digit or `_`.
+        for text in ["::my_build.acme-corp.com", ":: my_build.acme-corp.com"] {
+            assert_eq!(found_v2(text), vec!["my_build.acme-corp.com"], "{text}");
+        }
+    }
+
+    /// The `sagiri/v1` outputs of the two forms of ticket 0075, with the test key.
+    #[test]
+    fn underscore_under_v1_is_unchanged() {
+        let e = engine();
+        assert_eq!(found("my_build.acme-corp.com"), vec!["build.acme-corp.com"]);
+        assert_eq!(
+            e.obfuscate("my_build.acme-corp.com"),
+            "my_ovone.fase-efup.com"
+        );
+        assert_eq!(found("std::net_util.io"), vec!["util.io"]);
+        assert_eq!(e.obfuscate("std::net_util.io"), "std::net_apam.io");
+        assert_eq!(found("acme::db.acme-corp.com"), vec!["db.acme-corp.com"]);
+        // `detect` is the detection of `sagiri/v1`.
+        for text in [
+            "my_build.acme-corp.com",
+            "std::net_util.io",
+            "_ldap._tcp.acme.com",
+        ] {
+            assert_eq!(
+                HostnameRule.detect(text),
+                HostnameRule.detect_for(text, Scheme::V1)
+            );
         }
     }
 

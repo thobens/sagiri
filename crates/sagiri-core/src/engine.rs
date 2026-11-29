@@ -211,12 +211,13 @@ impl Engine {
         // Past the nesting limit only the rules that do not nest run, so that the values
         // in the fragment are replaced and the recursion ends.
         let flat = depth > MAX_DEPTH;
+        let scheme = self.pseudo.scheme();
         let mut candidates = Vec::new();
         for (rule, r) in self.rules.iter().enumerate() {
             if flat && r.nests() {
                 continue;
             }
-            for range in r.detect(text) {
+            for range in r.detect_for(text, scheme) {
                 if valid_range(text, &range) {
                     candidates.push(Candidate { range, rule });
                 }

@@ -1,7 +1,7 @@
 ---
 id: "0075"
 title: Accept an underscore in a host label under sagiri/v2
-status: todo
+status: done
 depends_on: ["0068", "0071"]
 ---
 
@@ -63,10 +63,38 @@ released, v2 keys get the new detection from the start.
 
 ## Acceptance criteria
 
-- [ ] `hostname.rs`, `underscore_is_part_of_a_label`: under `sagiri/v2`,
+- [x] `hostname.rs`, `underscore_is_part_of_a_label`: under `sagiri/v2`,
       `my_build.acme-corp.com` is found as one name and replaced with `_` kept in place.
-- [ ] `hostname.rs`, `identifiers_stay_untouched` covers `std::net_util.io` under
+- [x] `hostname.rs`, `identifiers_stay_untouched` covers `std::net_util.io` under
       `sagiri/v2`.
-- [ ] Under `sagiri/v1` the outputs of both examples above are unchanged (pinned).
-- [ ] Every golden vector passes unchanged.
-- [ ] `scripts/check.sh` passes.
+- [x] Under `sagiri/v1` the outputs of both examples above are unchanged (pinned):
+      `underscore_under_v1_is_unchanged`.
+- [x] Every golden vector passes unchanged.
+- [x] `scripts/check.sh` passes.
+
+### Notes on the implementation
+
+- **Scheme in detection.** `Rule` gains `detect_for(text, scheme)`, which the engine
+  calls with the scheme of its key; the default is `detect`. `HostnameRule::detect` is
+  the `sagiri/v1` detection. The other rules are unchanged.
+- **Where `_` may stand.** Under `sagiri/v2` every label but the last may hold `_` where it
+  may hold `-` (not first, not last). The last label has none, so `acme-corp.com_old`
+  still ends at `com`, and `_ldap._tcp.acme-corp.com` still starts at `tcp`.
+- **A candidate with `_` that is no name** (`build.acme-corp.com_backup.tar.gz`) is cut
+  before the first `_` of a label, from the right, until a name is left
+  (`build.acme-corp.com`). If no cut gives one, the `sagiri/v1` detection runs over it,
+  so the names that `sagiri/v1` finds in it are still found, except after `::`. A
+  differential run over about 9500 fictional lines found no name that `sagiri/v1`
+  replaces and `sagiri/v2` leaves in the clear, other than those after `::`.
+- **Identifiers.** `snake_case.rs`, `my_module.py` and `foo_bar.name` are kept by the
+  ambiguous top-level domains, which apply to the whole name as to a name without `_`:
+  a name with `_` under one of them stays in the clear, as one without `_` does. A name
+  with `_` directly after `::` that follows a letter, a digit or `_` (`std::net_util.io`,
+  `ns::my_build.acme-corp.com`) is a path in code and not reported at all, also not the
+  part after the `_` that `sagiri/v1` reports. A name without `_` after `::`
+  (`acme::db.acme-corp.com`) is reported as under `sagiri/v1`.
+- **Dashed address after `_`.** A `_` ends a part of a label as a `-` does when an IPv4
+  address is looked for inside it, so `ip_10-20-30-40.ec2.internal` gets the address
+  mapping under `sagiri/v2`; the four numbers must still be joined by `-`.
+- **Email.** `email.rs` is unchanged: in `jane@my_build.acme-corp.com` the domain is
+  replaced as a hostname, now as a whole under `sagiri/v2`, and `jane` stays, as before.
