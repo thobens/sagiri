@@ -662,6 +662,27 @@ mod tests {
     }
 
     #[test]
+    fn valueless_part_with_other_kinds_is_nested() {
+        let terms = ["Falcon".to_string()];
+        let mut rules: Vec<Box<dyn Rule>> =
+            vec![Box::new(crate::rules::term::TermRule::new(&terms).unwrap())];
+        rules.extend(default_rules());
+        let key = Key::from_bytes(std::array::from_fn(|i| i as u8));
+        let e = Engine::new(Pseudonymizer::new(&key), rules);
+        for (url, bare) in [
+            ("http://localhost:8080/?10.20.30.40", "10.20.30.40"),
+            ("http://localhost/x?+41791234567", "+41791234567"),
+            ("http://localhost/x?Falcon", "Falcon"),
+        ] {
+            let out = e.obfuscate(url);
+            let (head, part) = out.split_once('?').unwrap();
+            assert_eq!(head, url.split_once('?').unwrap().0, "{out}");
+            assert_ne!(part, bare, "{out}");
+            assert_eq!(part, e.obfuscate(bare), "{out}");
+        }
+    }
+
+    #[test]
     fn valueless_flag_is_kept() {
         let e = engine();
         let text = "https://a.test/x?debug&verbose";
