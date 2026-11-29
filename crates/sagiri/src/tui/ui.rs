@@ -22,14 +22,81 @@ const KEY_HINTS: [&str; 4] = [
 ];
 const TAB_WIDTH: usize = 4;
 
-/// Control characters and invisible format characters (bidi overrides, zero-width marks)
-/// are shown as `·`, so that they cannot act on the terminal or disguise text.
+/// Code points that are shown as `·`, as sorted, disjoint, inclusive ranges. The union of
+/// these Unicode 16.0 sets (UCD files `DerivedCoreProperties.txt` and `UnicodeData.txt`):
+///
+/// - `Default_Ignorable_Code_Point`: invisible, hidden by the terminal or by `ratatui`
+///   (zero-width marks, bidi controls, variation selectors, fillers, tags);
+/// - `General_Category=Cf` (format): changes how the text around it is shown (the
+///   prepended concatenation marks such as U+070F, the hieroglyph format controls);
+/// - `General_Category=Zl` and `Zp`: U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR;
+/// - `Canonical_Combining_Class=1` (overlay): draws over the previous character, so
+///   that `=` with U+0338 looks like `≠`;
+/// - two characters that look like blank space or nothing: U+2800 BRAILLE PATTERN BLANK
+///   and U+FFFC OBJECT REPLACEMENT CHARACTER.
+///
+/// Control characters (`General_Category=Cc`) are covered by `char::is_control`.
+const UNSAFE_RANGES: &[(char, char)] = &[
+    ('\u{ad}', '\u{ad}'),       // DI, Cf
+    ('\u{334}', '\u{338}'),     // ccc=1
+    ('\u{34f}', '\u{34f}'),     // DI
+    ('\u{600}', '\u{605}'),     // Cf
+    ('\u{61c}', '\u{61c}'),     // DI, Cf
+    ('\u{6dd}', '\u{6dd}'),     // Cf
+    ('\u{70f}', '\u{70f}'),     // Cf
+    ('\u{890}', '\u{891}'),     // Cf
+    ('\u{8e2}', '\u{8e2}'),     // Cf
+    ('\u{115f}', '\u{1160}'),   // DI
+    ('\u{17b4}', '\u{17b5}'),   // DI
+    ('\u{180b}', '\u{180f}'),   // DI, Cf
+    ('\u{1cd4}', '\u{1cd4}'),   // ccc=1
+    ('\u{1ce2}', '\u{1ce8}'),   // ccc=1
+    ('\u{200b}', '\u{200f}'),   // DI, Cf
+    ('\u{2028}', '\u{202e}'),   // Zl, Zp, DI, Cf
+    ('\u{2060}', '\u{206f}'),   // DI, Cf
+    ('\u{20d2}', '\u{20d3}'),   // ccc=1
+    ('\u{20d8}', '\u{20da}'),   // ccc=1
+    ('\u{20e5}', '\u{20e6}'),   // ccc=1
+    ('\u{20ea}', '\u{20eb}'),   // ccc=1
+    ('\u{2800}', '\u{2800}'),   // blank
+    ('\u{3164}', '\u{3164}'),   // DI
+    ('\u{fe00}', '\u{fe0f}'),   // DI
+    ('\u{feff}', '\u{feff}'),   // DI, Cf
+    ('\u{ffa0}', '\u{ffa0}'),   // DI
+    ('\u{fff0}', '\u{fffc}'),   // DI, Cf, blank
+    ('\u{10a39}', '\u{10a39}'), // ccc=1
+    ('\u{110bd}', '\u{110bd}'), // Cf
+    ('\u{110cd}', '\u{110cd}'), // Cf
+    ('\u{13430}', '\u{1343f}'), // Cf
+    ('\u{16af0}', '\u{16af4}'), // ccc=1
+    ('\u{1bc9e}', '\u{1bc9e}'), // ccc=1
+    ('\u{1bca0}', '\u{1bca3}'), // DI, Cf
+    ('\u{1d167}', '\u{1d169}'), // ccc=1
+    ('\u{1d173}', '\u{1d17a}'), // DI, Cf
+    ('\u{e0000}', '\u{e0fff}'), // DI, Cf
+];
+
+/// Control characters, invisible characters and characters that change how the text
+/// around them is shown (see `UNSAFE_RANGES`) are shown as `·`, so that they cannot act
+/// on the terminal or disguise text.
 fn is_unsafe(c: char) -> bool {
-    c.is_control()
-        || matches!(c,
-            '\u{ad}' | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{e0000}'..='\u{e007f}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}')
+    if c.is_control() {
+        return true;
+    }
+    if c < '\u{ad}' {
+        return false;
+    }
+    UNSAFE_RANGES
+        .binary_search_by(|&(lo, hi)| {
+            if hi < c {
+                std::cmp::Ordering::Less
+            } else if lo > c {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
 }
 
 /// Columns a char takes on screen after the display rules (a tab is four spaces, any other
@@ -146,7 +213,8 @@ fn visible_spans(line: &str, marks: &[Mark], skip: usize, width: usize) -> Vec<S
     spans
 }
 
-/// Replaces tabs and unsafe characters so that a value can be shown in the findings panel.
+/// Replaces tabs and unsafe characters so that a string can be shown outside the text
+/// panes: a value in the findings panel, a message in the status line.
 fn sanitize(s: &str) -> String {
     s.chars()
         .map(|c| match c {
@@ -362,8 +430,10 @@ fn entry_line(e: &Entry, width: usize, selected: bool) -> Line<'static> {
 }
 
 fn draw_status(app: &App, frame: &mut Frame, area: Rect) {
+    // A message can quote an error from the clipboard or the system, so it is sanitized
+    // like the text.
     let left_text = match app.message() {
-        Some(m) => m.to_string(),
+        Some(m) => sanitize(m),
         None => {
             let (replaced, kept) = app.status_counts();
             let l = app.line_count();
@@ -518,6 +588,72 @@ mod tests {
         let buf = render(&app, 120, 30);
         assert!(find(&buf, "a·b·c·d····").is_some());
         assert!(!rows(&buf).iter().any(|r| r.contains('\u{202e}')));
+    }
+
+    #[test]
+    fn status_line_is_sanitized() {
+        let (mut app, clip) = app();
+        clip.fail_get_with("bad\x1b[31m\x07\u{202e}end");
+        app.update(Action::PasteClipboard);
+        let buf = render(&app, 120, 30);
+        let status = row(&buf, 29);
+        assert!(
+            status.contains("Cannot read the clipboard: bad·[31m··end"),
+            "{status:?}"
+        );
+    }
+
+    /// Invisible characters, characters that change the layout and characters that look
+    /// like nothing (finding 19 of the security review at `5feb6b7`).
+    const INVISIBLE: [char; 13] = [
+        '\u{2028}',
+        '\u{2029}',
+        '\u{fe0f}',
+        '\u{e0100}',
+        '\u{17b4}',
+        '\u{180b}',
+        '\u{338}',
+        '\u{2800}',
+        '\u{fffc}',
+        '\u{70f}',
+        '\u{ffa0}',
+        '\u{1d173}',
+        '\u{2065}',
+    ];
+
+    #[test]
+    fn invisible_characters_are_shown() {
+        for c in INVISIBLE {
+            assert!(is_unsafe(c), "U+{:04X}", u32::from(c));
+            let app = pasted(&format!("a{c}b"));
+            let buf = render(&app, 120, 30);
+            assert!(
+                find(&buf, "a·b").is_some(),
+                "U+{:04X}: {:?}",
+                u32::from(c),
+                row(&buf, 1)
+            );
+            assert!(!rows(&buf).iter().any(|r| r.contains(c)));
+        }
+        // The neighbours of the ranges are drawn as they are.
+        for c in [
+            '\u{ac}', '\u{333}', '\u{339}', '\u{27ff}', '\u{2801}', '\u{fffd}', 'é',
+        ] {
+            assert!(!is_unsafe(c), "U+{:04X}", u32::from(c));
+        }
+    }
+
+    #[test]
+    fn unsafe_ranges_are_sorted_and_disjoint() {
+        for (lo, hi) in UNSAFE_RANGES {
+            assert!(lo <= hi, "{lo:?}..={hi:?}");
+        }
+        for w in UNSAFE_RANGES.windows(2) {
+            assert!(w[0].1 < w[1].0, "{:?} {:?}", w[0], w[1]);
+        }
+        for &(lo, hi) in UNSAFE_RANGES {
+            assert!(is_unsafe(lo) && is_unsafe(hi));
+        }
     }
 
     #[test]

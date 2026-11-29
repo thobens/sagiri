@@ -3,7 +3,8 @@
 pub mod app;
 pub mod ui;
 
-use std::io::stdout;
+use std::io::{Write, stdout};
+use std::panic::PanicHookInfo;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Context as _;
@@ -38,20 +39,28 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// Restores the terminal first, so the message stays visible, then reports the location of
-/// the panic. The panic message itself is withheld: it could quote text from the buffer
-/// (a slicing error does), and pasted text must never be printed.
+/// Writes the report of a panic to `out`: the location, never the message. The message
+/// could quote text from the buffer (a slicing error does), and pasted text must never be
+/// printed.
+fn report_panic(info: &PanicHookInfo<'_>, out: &mut impl Write) {
+    // Errors cannot be handled usefully while panicking.
+    let _ = match info.location() {
+        Some(l) => writeln!(
+            out,
+            "sagiri: internal error at {}:{} (message withheld)",
+            l.file(),
+            l.line()
+        ),
+        None => writeln!(out, "sagiri: internal error (message withheld)"),
+    };
+}
+
+/// Restores the terminal first, so the report stays visible, then reports the panic on
+/// stderr (see `report_panic`).
 fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         restore_terminal();
-        match info.location() {
-            Some(l) => eprintln!(
-                "sagiri: internal error at {}:{} (message withheld)",
-                l.file(),
-                l.line()
-            ),
-            None => eprintln!("sagiri: internal error (message withheld)"),
-        }
+        report_panic(info, &mut std::io::stderr());
     }));
 }
 
@@ -79,4 +88,40 @@ pub fn run(engine: Engine) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn panic_report_withholds_the_message() {
+        // The hook is process-wide: panics of other test threads go to the previous hook.
+        let previous = Arc::new(std::panic::take_hook());
+        let report = Arc::new(Mutex::new(Vec::new()));
+        let me = std::thread::current().id();
+        {
+            let previous = Arc::clone(&previous);
+            let report = Arc::clone(&report);
+            std::panic::set_hook(Box::new(move |info| {
+                if std::thread::current().id() == me {
+                    report_panic(info, &mut *report.lock().unwrap());
+                } else {
+                    previous(info);
+                }
+            }));
+        }
+        let line = line!() + 1;
+        let result = std::panic::catch_unwind(|| panic!("CANARY-7f3a"));
+        drop(std::panic::take_hook());
+        if let Ok(previous) = Arc::try_unwrap(previous) {
+            std::panic::set_hook(previous);
+        }
+        assert!(result.is_err());
+        let text = String::from_utf8(report.lock().unwrap().clone()).unwrap();
+        assert!(!text.contains("CANARY"), "{text}");
+        assert!(text.contains(&format!("{}:{line}", file!())), "{text}");
+        assert!(text.contains("message withheld"), "{text}");
+    }
 }

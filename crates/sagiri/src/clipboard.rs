@@ -351,6 +351,8 @@ mod fake {
         content: String,
         fail_get: bool,
         fail_set: bool,
+        /// The error a failed read reports, if not the default one.
+        get_error: Option<String>,
     }
 
     /// A clipboard in memory. Clones share the same state, so a test can keep a handle
@@ -370,6 +372,12 @@ mod fake {
         pub fn fail_get(&self, fail: bool) {
             self.0.borrow_mut().fail_get = fail;
         }
+        /// Makes every read fail with `message` as the error.
+        pub fn fail_get_with(&self, message: &str) {
+            let mut s = self.0.borrow_mut();
+            s.fail_get = true;
+            s.get_error = Some(message.to_string());
+        }
         pub fn fail_set(&self, fail: bool) {
             self.0.borrow_mut().fail_set = fail;
         }
@@ -379,7 +387,7 @@ mod fake {
         fn get_text(&mut self) -> anyhow::Result<String> {
             let s = self.0.borrow();
             if s.fail_get {
-                anyhow::bail!("fake read failure");
+                anyhow::bail!("{}", s.get_error.as_deref().unwrap_or("fake read failure"));
             }
             Ok(s.content.clone())
         }

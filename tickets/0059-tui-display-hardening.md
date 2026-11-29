@@ -1,7 +1,7 @@
 ---
 id: "0059"
 title: Sanitize every line the review screen draws, and test the panic hook
-status: todo
+status: done
 depends_on: ["0011"]
 ---
 
