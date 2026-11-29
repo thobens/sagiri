@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use crate::config::Allowlist;
 use crate::pseudo::Pseudonymizer;
-use crate::rule::{Context, Kind, Rule};
+use crate::rule::{Context, Kind, MAX_DEPTH, Rule};
 
 /// One replaced value found in the input.
 ///
@@ -203,8 +203,14 @@ impl Engine {
     }
 
     fn analyze_at(&self, text: &str, depth: u8) -> Vec<Finding> {
+        // Past the nesting limit only the rules that do not nest run, so that the values
+        // in the fragment are replaced and the recursion ends.
+        let flat = depth > MAX_DEPTH;
         let mut candidates = Vec::new();
         for (rule, r) in self.rules.iter().enumerate() {
+            if flat && r.nests() {
+                continue;
+            }
             for range in r.detect(text) {
                 if valid_range(text, &range) {
                     candidates.push(Candidate { range, rule });
@@ -510,6 +516,9 @@ mod tests {
         fn replace(&self, original: &str, ctx: &Context<'_>) -> String {
             format!("<{}>", ctx.nested(&original[1..original.len() - 1]))
         }
+        fn nests(&self) -> bool {
+            true
+        }
     }
 
     #[test]
@@ -532,14 +541,35 @@ mod tests {
         fn replace(&self, original: &str, ctx: &Context<'_>) -> String {
             format!("{}!", ctx.nested(original))
         }
+        fn nests(&self) -> bool {
+            true
+        }
     }
 
     #[test]
     fn nested_on_whole_match_terminates() {
         let e = engine(vec![Box::new(Whole)]);
-        // The contexts at depths 0 to 8 each append one "!". The `nested` call
-        // made from depth 8 returns its fragment unchanged, which ends the recursion.
+        // The contexts at depths 0 to 8 each append one "!". The `nested` call made
+        // from depth 8 runs only the rules that do not nest. None is left, which ends
+        // the recursion.
         assert_eq!(e.obfuscate("foo"), format!("foo{}", "!".repeat(9)));
+    }
+
+    #[test]
+    fn values_at_the_nesting_limit_are_replaced() {
+        let key = Key::from_bytes(std::array::from_fn(|i| i as u8));
+        let e = Engine::new(Pseudonymizer::new(&key), crate::rules::default_rules());
+        let url = "http://deploy:hunter2@build.acme-corp.com/p/10.20.30.40\
+                   ?token=abc123#jane.doe@acme-corp.com";
+        let text = format!("{}{url}", "http://a.test/".repeat(9));
+        let out = e.obfuscate(&text);
+        for original in [
+            "build.acme-corp.com",
+            "10.20.30.40",
+            "jane.doe@acme-corp.com",
+        ] {
+            assert!(!out.contains(original), "{original} is in the output");
+        }
     }
 
     proptest! {

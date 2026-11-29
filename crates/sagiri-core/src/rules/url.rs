@@ -92,6 +92,10 @@ impl Rule for UrlRule {
         Kind::Url
     }
 
+    fn nests(&self) -> bool {
+        true
+    }
+
     fn detect(&self, text: &str) -> Vec<Range<usize>> {
         let mut out = Vec::new();
         for m in URL_CANDIDATE.find_iter(text) {

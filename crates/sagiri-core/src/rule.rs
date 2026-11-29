@@ -9,8 +9,9 @@ use crate::engine::Engine;
 use crate::key::Scheme;
 use crate::pseudo::Pseudonymizer;
 
-/// Maximum nesting depth of `Context::nested`.
-const MAX_DEPTH: u8 = 8;
+/// Maximum nesting depth of `Context::nested`. A call made at this depth runs only the
+/// rules that do not nest, one level deeper.
+pub(crate) const MAX_DEPTH: u8 = 8;
 
 /// The kind of a sensitive value, in rule order.
 ///
@@ -201,6 +202,16 @@ pub trait Rule: Send + Sync {
     /// `original` and key must always give the same result. A result equal to `original`
     /// keeps the value; a result with a line break is discarded and the value is kept.
     fn replace(&self, original: &str, ctx: &Context<'_>) -> String;
+    /// True if [`replace`](Self::replace) calls [`Context::nested`]. The default is
+    /// `false`.
+    ///
+    /// At the nesting limit the engine runs only the rules that return `false` here, so
+    /// that the values in a fragment are still replaced and the recursion ends. A rule
+    /// that returns `false` but calls `nested` anyway gets its fragment back unchanged at
+    /// that depth.
+    fn nests(&self) -> bool {
+        false
+    }
 }
 
 /// Access to the engine for rules while replacing.
@@ -258,16 +269,19 @@ impl Context<'_> {
         self.engine.pseudo().scheme()
     }
 
-    /// Runs the whole engine over a fragment of the matched string. At depth 8 the
-    /// fragment is returned unchanged.
+    /// Runs the whole engine over a fragment of the matched string. At depth 8 only the
+    /// rules that do not [nest](Rule::nests) run over the fragment.
     ///
     /// This is how composite values delegate: the host of a URL gets the same
     /// replacement as the same host standing alone. The allowlist applies inside the
     /// fragment as well.
     pub fn nested(&self, fragment: &str) -> String {
-        if self.depth >= MAX_DEPTH {
+        // Past the limit only a rule that does not report nesting can call this. Running
+        // the engine again would not end, so the fragment comes back unchanged.
+        if self.depth > MAX_DEPTH {
             return fragment.to_string();
         }
+        // At the limit the engine runs one level deeper without the nesting rules.
         self.engine.obfuscate_at(fragment, self.depth + 1)
     }
 

@@ -312,6 +312,8 @@ pub trait Rule: Send + Sync {
     fn detect(&self, text: &str) -> Vec<std::ops::Range<usize>>;
     /// Replacement for one matched string.
     fn replace(&self, original: &str, ctx: &Context<'_>) -> String;
+    /// True if `replace` calls `Context::nested`. 0054; default false.
+    fn nests(&self) -> bool { false }
 }
 pub struct Context<'a> { /* .. */ }
 impl Context<'_> {
