@@ -370,10 +370,10 @@ fn parse(src: &str, path: &Path) -> Result<Config, ConfigError> {
     }
     toml::from_str::<Config>(src).map_err(|e| {
         let start = e.span().map(|s| s.start);
-        // The message of an unknown field names only the key. Other messages quote the
-        // offending value, so they are replaced by one that names the key.
+        // The messages of serde quote the unknown key or the offending value, so they
+        // are replaced by ones built here.
         let detail = if e.message().starts_with("unknown field") {
-            e.message().to_string()
+            unknown_key(table.get_ref(), start)
         } else if let Some((key, expected)) = start.and_then(|o| locate(table.get_ref(), o)) {
             format!("`{key}`: {expected}")
         } else {
@@ -381,6 +381,65 @@ fn parse(src: &str, path: &Path) -> Result<Config, ConfigError> {
         };
         err(start, detail)
     })
+}
+
+/// Keys of the top level of the file.
+const TOP_KEYS: [&str; 4] = ["allow", "terms", "rules", "session"];
+
+/// Keys of the `[session]` table.
+const SESSION_KEYS: [&str; 4] = ["hotkey", "primary", "notify", "tray"];
+
+/// Longest unknown key that an error message repeats.
+const MAX_SHOWN_KEY_LEN: usize = 32;
+
+/// The message for an unknown key whose name starts at `offset`.
+///
+/// The key is repeated only if it is short and made of ASCII letters, digits, `_` and
+/// `-`, so that a misplaced value or a control character is never printed. The expected
+/// keys come from fixed tables, never from the file.
+fn unknown_key(table: &toml::de::DeTable<'_>, offset: Option<usize>) -> String {
+    use toml::de::DeValue;
+    let key_at = |t: &toml::de::DeTable<'_>, o: usize| -> Option<String> {
+        t.iter()
+            .find(|(k, _)| k.span().contains(&o))
+            .map(|(k, _)| AsRef::<str>::as_ref(k.get_ref()).to_string())
+    };
+    let section = |name: &str| match table.get(name).map(|v| v.get_ref()) {
+        Some(DeValue::Table(t)) => offset.and_then(|o| key_at(t, o)),
+        _ => None,
+    };
+    let rule_ids: Vec<&str> = Kind::ALL.iter().map(|k| k.id()).collect();
+    let found = if let Some(k) = section("rules") {
+        Some((k, rule_ids.as_slice()))
+    } else if let Some(k) = section("session") {
+        Some((k, &SESSION_KEYS[..]))
+    } else {
+        offset
+            .and_then(|o| key_at(table, o))
+            .map(|k| (k, &TOP_KEYS[..]))
+    };
+    let Some((key, expected)) = found else {
+        return "unknown key".to_string();
+    };
+    let list = expected
+        .iter()
+        .map(|k| format!("`{k}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if is_plain_key(&key) {
+        format!("unknown key `{key}`, expected one of {list}")
+    } else {
+        format!("unknown key, expected one of {list}")
+    }
+}
+
+/// True if `key` can be repeated in an error message.
+fn is_plain_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_SHOWN_KEY_LEN
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// The key or array element whose value contains `offset`, and what is expected there.
@@ -736,8 +795,8 @@ phone = false
     #[test]
     fn structural_errors_name_the_key_and_hide_values() {
         let cases = [
-            ("allows = [\"hush1\"]", "allows"),
-            ("[rules]\nbogus = true", "bogus"),
+            ("allows = [\"hush1\"]", "unknown key `allows`"),
+            ("[rules]\nbogus = true", "unknown key `bogus`"),
             ("terms = \"hush2\"", "terms"),
             ("terms = [\"ok one\", 5]", "terms[1]"),
             ("[rules]\nphone = \"hush3\"", "rules.phone"),
@@ -749,6 +808,57 @@ phone = false
             assert!(msg.contains("config.toml"), "{msg}");
             assert!(msg.contains("line "), "{msg}");
             assert!(!msg.contains("hush"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn unknown_key_is_named_when_plain() {
+        let msg = load_str("terms = [\"ok\"]\nterm = [\"x\"]")
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("line 2, column 1"), "{msg}");
+        assert!(
+            msg.contains(
+                "unknown key `term`, expected one of `allow`, `terms`, `rules`, `session`"
+            ),
+            "{msg}"
+        );
+        let msg = load_str("[rules]\nphones = false").unwrap_err().to_string();
+        assert!(msg.contains("line 2, column 1"), "{msg}");
+        assert!(msg.contains("unknown key `phones`"), "{msg}");
+        assert!(msg.contains("`payment_card`"), "{msg}");
+        let msg = load_str("[session]\nnotfy = false")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            msg.contains(
+                "unknown key `notfy`, expected one of `hotkey`, `primary`, `notify`, `tray`"
+            ),
+            "{msg}"
+        );
+        let plain = "a".repeat(MAX_SHOWN_KEY_LEN);
+        let msg = load_str(&format!("{plain} = 1")).unwrap_err().to_string();
+        assert!(msg.contains(&format!("unknown key `{plain}`")), "{msg}");
+    }
+
+    #[test]
+    fn unknown_key_is_hidden_when_not_plain() {
+        let cases = [
+            ("\"Hush Corp\" = 1".to_string(), "Hush", 1),
+            ("\"\\u001b[31mHUSH\" = 1".to_string(), "HUSH", 1),
+            ("\"Hüsh\" = 1".to_string(), "üsh", 1),
+            (format!("{} = 1", "Hush".repeat(10)), "Hush", 1),
+            ("[rules]\n\"Hush Corp\" = true".to_string(), "Hush", 2),
+            ("[session]\n\"Hush Corp\" = true".to_string(), "Hush", 2),
+        ];
+        for (src, part, line) in &cases {
+            let msg = load_str(src).unwrap_err().to_string();
+            assert!(
+                msg.contains(&format!("line {line}, column 1: unknown key, expected")),
+                "{msg}"
+            );
+            assert!(!msg.contains(part), "{msg}");
+            assert!(!msg.contains('\u{1b}') && !msg.contains("[31m"), "{msg}");
         }
     }
 

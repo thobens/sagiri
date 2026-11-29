@@ -1,7 +1,7 @@
 ---
 id: "0057"
 title: Do not echo an unknown config key as it was typed
-status: todo
+status: done
 depends_on: ["0012"]
 ---
 
