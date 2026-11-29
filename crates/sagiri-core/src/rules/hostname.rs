@@ -624,8 +624,7 @@ fn is_alpha_label(label: &str) -> bool {
 /// chain in lower case, at most [`MAX_NAME_LEN`] bytes and without a trailing dot.
 ///
 /// A name under an ambiguous top-level domain is not reported, except from `sagiri/v2` on
-/// where a wildcard entry with at least two labels matches its suffix
-/// (`ec2-198-51-100-7.run.app`).
+/// where [`under_multi_label_wildcard`] holds for it (`ec2-198-51-100-7.run.app`).
 fn accepted(lower: &str, shortened: bool, followed_by_paren: bool, scheme: Scheme) -> bool {
     let last = last_label(lower);
     is_alpha_label(last)

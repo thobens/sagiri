@@ -284,7 +284,9 @@ before, or no longer.
   labels after the `*`, such as `*.run.app`, is replaced also on its own when the label
   that the `*` matches holds a `-` or a digit (`ec2-198-51-100-7.run.app` keeps only
   `run.app` and what an address keeps). Without one it can be code and stays, also below
-  it: `myapp.run.app`, `www.myapp.run.app`, `this.steps.build.run`. A key under
+  it: `myapp.run.app`, `www.myapp.run.app`, `this.steps.build.run`. Code whose label
+  there holds a `-` or a digit is replaced as a name (`self.step2.build.run` gets a new
+  `self`). A key under
   `sagiri/v1` keeps all of them, and `sagiri --upgrade-scheme` moves the key to
   `sagiri/v2`.
 - **A name in a file name with a tail that is not recognised.** A name followed by labels
