@@ -430,7 +430,18 @@ Rules and limits:
   with a history may record it; its history should be paused or switched off while a session
   is used. Session mode prevents accidental pasting and does not protect against other
   programs on the same machine.
-- Copying a part of an already obfuscated text obfuscates that part again.
+- Copying a part of an already obfuscated text obfuscates that part again. Copying one of
+  the last four texts that the session wrote to the clipboard, as a whole, leaves the text
+  as it is; the session writes it again as plain text, so that the formatting of the
+  program it was copied from is dropped.
+- A clipboard manager or selection synchroniser that takes the clipboard back after every
+  change gets at most four writes for one copy: the obfuscated text, and three more times
+  the same text when the program offers it back. After that the program keeps the
+  clipboard with whatever it offers. A program that offers back what it read from the
+  session offers plain text only. A program that adds formats of its own, such as HTML
+  from an earlier copy, keeps them on the clipboard. The count starts again with the next
+  copied text, so a person who copies the same obfuscated text more than three times in a
+  row without copying anything else keeps the formatting of the fourth copy.
 - A copied text that cannot be replaced is cleared from the clipboard, and a notification
   says so. A text that cannot be read in time is cleared and reported like every other
   failure: the program offers text and does not deliver it within a few seconds. A very

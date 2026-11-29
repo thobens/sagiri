@@ -412,6 +412,11 @@ mod fake {
         fail_read: bool,
         fail_write: bool,
         fail_clear: bool,
+        /// Another program takes the selection back after each successful write, with
+        /// the same content, before the next read.
+        reowns: bool,
+        /// A write happened and the other program has not yet taken the selection back.
+        reown_pending: bool,
         reads: usize,
         writes: usize,
         clears: usize,
@@ -425,6 +430,8 @@ mod fake {
                 fail_read: false,
                 fail_write: false,
                 fail_clear: false,
+                reowns: false,
+                reown_pending: false,
                 reads: 0,
                 writes: 0,
                 clears: 0,
@@ -494,6 +501,13 @@ mod fake {
         pub fn new_owner(&self, selection: Selection) {
             self.0.borrow_mut().take_over(selection);
         }
+        /// With `true`, another program takes `selection` back with the same content after
+        /// every successful write, as a clipboard manager that re-owns the selection after
+        /// each change of owner. The takeover happens at the next read, so the owner read
+        /// right after the write is still the writer.
+        pub fn reown_after_write(&self, selection: Selection, reowns: bool) {
+            self.with(selection, |s| s.reowns = reowns);
+        }
         pub fn fail_read(&self, selection: Selection, fail: bool) {
             self.with(selection, |s| s.fail_read = fail);
         }
@@ -516,6 +530,11 @@ mod fake {
 
     impl SelectionClipboard for FakeSelections {
         fn read(&mut self, selection: Selection) -> anyhow::Result<Content> {
+            let mut slots = self.0.borrow_mut();
+            if std::mem::take(&mut slots.slot(selection).reown_pending) {
+                slots.take_over(selection);
+            }
+            drop(slots);
             self.with(selection, |s| {
                 s.reads += 1;
                 if s.fail_read {
@@ -531,6 +550,7 @@ mod fake {
                     anyhow::bail!("fake write failure");
                 }
                 s.content = Content::Text(text.to_string());
+                s.reown_pending = s.reowns;
                 Ok(())
             })?;
             let mut slots = self.0.borrow_mut();

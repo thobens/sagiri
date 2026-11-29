@@ -150,7 +150,15 @@ Adversaries: A1 (benefits from every miss), A4 (provokes misses).
   request fails, or `WAYLAND_DISPLAY` is set), a text read that finds no text counts as
   "no text" and the selection is left alone.
 - A selection that another program owns is never taken for Sagiri's own output, whatever
-  its text is. Otherwise the rich formats of that program survive.
+  its text is. Otherwise the rich formats of that program survive. One exception bounds
+  the rewrites: a text equal to one of the last four outputs of the session to that
+  selection is written again unchanged (not obfuscated a second time, so it does not drift
+  into the replacement of the replacement), at most three times per output
+  (`MAX_TAKEOVERS` in `session/core.rs`) until a text arrives that is not an output. After
+  that the output counts as Sagiri's own, whoever offers it, and the other program's offer
+  stays, with its rich formats. A program that re-owns the selection after every change of
+  owner and adds rich formats of its own therefore keeps them after four writes; one that
+  re-offers what it read from Sagiri offers plain text only. The bound is per selection.
 - A panic, a hang or a crash on crafted input must not turn into "the original was
   delivered and nobody noticed". In session mode an unreplaced clipboard is exactly that.
 - No code path silently returns the original for a value that was detected. Each
@@ -270,6 +278,7 @@ them in plain words:
 | The config file holds the sensitive terms in plain text | `README.md` (Configuration) |
 | A config file with terms that group or others can access is used, not refused, so that dotfiles set-ups keep working; one line on stderr names the file and asks for mode 0600, nothing from the file | `README.md` (Configuration); pinned by `readable_config_with_terms_warns`, `private_config_with_terms_is_silent` and `readable_config_without_terms_is_silent` |
 | An unknown config key of at most 32 ASCII letters, digits, `_` and `-` is repeated in the error message, so that a typo such as `term` can be found; a value typed in key position that has this form is printed too. Any other unknown key is not repeated, and line and column find it | this file; pinned by `unknown_key_is_named_when_plain` and `unknown_key_is_hidden_when_not_plain` |
+| Session mode: a program that re-owns a selection after every change of owner gets at most four writes for one of Sagiri's outputs (the obfuscation and three rewrites of the same text); after that it keeps the selection, and rich formats of its own such as `text/html` stay. A person who copies the same output more than three times in a row with nothing else copied in between keeps the rich formats of the fourth copy | `README.md` (Session mode, Rules and limits) and G6; pinned by `reowning_owner_ends_after_bound` and the X11 tests `x11_reowning_copier_ends_without_html` and `x11_reowning_rich_owner_gets_bounded_writes` |
 | In the TUI the original is visible on screen | by design: it is the review screen |
 | Pasted text in memory is not zeroized, and may reach swap or a core dump | not documented; hardening only (out-of-scope adversary). The systemd user unit sets `LimitCORE=0`; `README.md` (Starting with systemd) says so and names `ulimit -c 0` for a session process started otherwise |
 | Kinds on the backlog are not replaced: MAC addresses, secrets and tokens, national phone formats, national identifiers, person names, UUIDs | `README.md` (What is replaced, and what is not) and `tickets/README.md` (Backlog) |
@@ -299,15 +308,6 @@ project decides: it becomes a row of the budget, an accepted limit, or a ticket.
   cleared while a session is active, is not decided. Ticket 0050 documents it as an
   accepted limit (README, session mode, "Rules and limits") and leaves the second option
   open; this entry stays until clearing is decided.
-- **A program that keeps taking the selection back.** Session mode writes again whenever
-  another owner holds a selection, even with the text of Sagiri's last write (G6). A
-  clipboard manager or selection synchroniser that re-owns the selection after each change
-  therefore gets one write per round, and the cycle need not end: with any text if the
-  program reacts to each change of owner; with a text that has a finding also if it reacts
-  only to new text, since each round makes a new text (the replacement of the
-  replacement). There is no guard against it, and no test beyond `x11_does_not_loop`,
-  which covers Sagiri's own write only. Ticket 0072 bounds the rewrites of Sagiri's own
-  output by other owners, per selection, without leaving their rich formats in place.
 - **A write whose owner reads unchanged.** The owner after a write is read on a connection
   of its own, which the X server need not order after the write; if it still shows the
   owner from before the write, no owner is recorded and that write is matched by text

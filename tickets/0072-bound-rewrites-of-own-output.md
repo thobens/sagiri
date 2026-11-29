@@ -1,7 +1,7 @@
 ---
 id: "0072"
 title: Bound the rewrites of Sagiri's own output that other programs copy back
-status: todo
+status: done
 depends_on: ["0040"]
 ---
 
@@ -38,9 +38,11 @@ write only.
 - A copy of Sagiri's output by another program is still taken over at least once, so that
   its rich formats do not survive (the behaviour of 0040 for the common case of a person
   copying the output again in an editor).
-- When the bound is reached, the selection keeps text only: the session never leaves
-  another program's `text/html` or other rich format of that text in place. If keeping that
-  promise needs one more write than the bound allows, the design notes below say which wins.
+- When the bound is reached, the other program keeps the selection with what it offers.
+  A program that re-offers what it read from Sagiri offers text only. A program that
+  re-owns after every change of owner and adds rich formats of its own keeps them: no
+  bounded number of writes can end with Sagiri's write last against such a program
+  (decided by the user, see "Decision" below).
 - Text that is not one of Sagiri's outputs is never affected by the bound: it is obfuscated
   as before.
 
@@ -51,8 +53,14 @@ write only.
   output back once is taken over once; new text from the same owner is still obfuscated.
 - A test for the text with a finding: the clipboard does not drift into the replacement of
   the replacement.
-- An X11 test under `scripts/x11-test.sh` with a small x11rb owner that takes the selection
-  back after each change, offering `UTF8_STRING` and `text/html`.
+- An X11 test under `scripts/x11-test.sh` with a small x11rb owner that copies
+  `UTF8_STRING` with `text/html`, and takes the selection back after each change of owner,
+  offering the targets it read from the current owner (like a clipboard manager or a
+  selection synchroniser).
+- A test that an owner which always re-offers its own `text/html` after every change gets
+  at most the bounded number of writes.
+- G6 in `guarantees.md` and the README section "Session mode" state the exception as an
+  accepted limit.
 
 ## Out of scope
 
@@ -75,9 +83,19 @@ write only.
 - **What wins at the bound.** If the other owner still offers `text/html` when the bound is
   reached, the session clears the rich formats by one final text-only write and then answers
   `Own` for that text until a new text arrives. If that is impossible without another round,
-  stop and report it: it is a decision about G6.
+  stop and report it: it is a decision about G6. It was impossible; see "Decision".
 - **No content in memory longer than needed.** Recent outputs are kept in memory only, like
   the last write today, and never logged or written to disk.
+
+## Decision
+
+Decided by the user during implementation. Against a program that re-owns the selection
+after every change of owner and always offers `text/html` of its own, every write of
+Sagiri, and every clear, is answered by one more takeover, so the selection can end without
+that `text/html` only if Sagiri writes without end. The bound wins: such a program gets the
+bounded number of writes and its formats stay. This is an accepted limit of G6, stated in
+`guarantees.md` and in the README. The X11 test for "no `text/html` afterwards" uses a
+realistic owner that re-offers the targets it read from the current owner.
 
 ## Acceptance criteria
 
@@ -89,9 +107,13 @@ write only.
       obfuscated a second time.
 - [ ] `new_text_from_reowning_owner_is_obfuscated`: the bound does not affect new text.
 - [ ] An X11 test under `scripts/x11-test.sh` with an owner that re-owns after each change
-      ends, and the selection offers no `text/html` afterwards.
+      of owner and re-offers the targets it read ends, and the selection offers no
+      `text/html` afterwards.
+- [ ] A test shows that an owner which always re-offers its own `text/html` after every
+      change gets at most the bounded number of writes.
 - [ ] The open point "A program that keeps taking the selection back" is removed from
-      `guarantees.md`, and G6 states the bound.
+      `guarantees.md`, G6 states the bound and the exception, and the README section
+      "Session mode" states the exception.
 - [ ] `scripts/check.sh` and `scripts/x11-test.sh` pass.
 
 ## Test plan

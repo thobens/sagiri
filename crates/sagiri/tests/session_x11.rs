@@ -900,6 +900,278 @@ fn repeated_rich_copy_loses_html() {
     }
 }
 
+/// The writes that a program re-owning the clipboard after every change of owner gets
+/// from the session: the first one and `MAX_TAKEOVERS` (3) more, as
+/// `src/session/core.rs` defines them.
+const TAKEOVER_BOUND: usize = 4;
+
+/// How `Reowner` builds its offer after it lost the clipboard.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reoffer {
+    /// The targets it read from the new owner, as a clipboard manager or a selection
+    /// synchroniser copies them.
+    WhatItRead,
+    /// The text it read from the new owner, plus its own `RICH_HTML` as `text/html`.
+    OwnHtml,
+}
+
+/// What a `Reowner` saw, shared with its thread.
+#[derive(Default)]
+struct ReownerLog {
+    /// How often another program took the clipboard from it.
+    losses: usize,
+    /// The `UTF8_STRING` text it read after each loss.
+    texts: Vec<String>,
+    /// When it last lost the clipboard.
+    last_loss: Option<Instant>,
+}
+
+/// A program that copies `SAMPLE` as `UTF8_STRING` with `RICH_HTML` as `text/html`, and
+/// takes the clipboard back each time another program takes it, offering what `reoffer`
+/// says.
+struct Reowner {
+    log: std::sync::Arc<std::sync::Mutex<ReownerLog>>,
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Reowner {
+    /// Starts the program; it owns the clipboard when this returns.
+    fn start(reoffer: Reoffer) -> Self {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::Event;
+        use x11rb::protocol::xproto::{
+            AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
+            SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, WindowClass,
+        };
+        use x11rb::wrapper::ConnectionExt as _;
+
+        require_x11_test();
+        let (conn, screen) = x11rb::connect(None).expect("cannot connect to the X server");
+        let atom = |name: &[u8]| conn.intern_atom(false, name).unwrap().reply().unwrap().atom;
+        let clipboard = atom(b"CLIPBOARD");
+        let (utf8, html, targets) = (atom(b"UTF8_STRING"), atom(b"text/html"), atom(b"TARGETS"));
+        let incoming = atom(b"SAGIRI_TEST_REOWNER");
+        let window = conn.generate_id().unwrap();
+        let root = conn.setup().roots[screen].root;
+        conn.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            window,
+            root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            x11rb::COPY_FROM_PARENT,
+            &CreateWindowAux::new(),
+        )
+        .unwrap();
+        let own = move |conn: &x11rb::rust_connection::RustConnection| {
+            conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME)
+                .unwrap();
+            let owner = conn
+                .get_selection_owner(clipboard)
+                .unwrap()
+                .reply()
+                .unwrap();
+            assert_eq!(owner.owner, window, "cannot take the clipboard");
+        };
+        own(&conn);
+
+        // Asks the current owner for `target` and returns what it stored, or `None`.
+        let fetch = move |conn: &x11rb::rust_connection::RustConnection, target: u32| {
+            conn.convert_selection(window, clipboard, target, incoming, x11rb::CURRENT_TIME)
+                .unwrap();
+            conn.flush().unwrap();
+            let deadline = Instant::now() + DEADLINE;
+            loop {
+                assert!(Instant::now() < deadline, "the new owner did not answer");
+                match conn.poll_for_event().unwrap() {
+                    Some(Event::SelectionNotify(n)) if n.target == target => {
+                        if n.property == x11rb::NONE {
+                            return None;
+                        }
+                        let reply = conn
+                            .get_property(true, window, incoming, AtomEnum::ANY, 0, u32::MAX)
+                            .unwrap()
+                            .reply()
+                            .unwrap();
+                        return Some(reply);
+                    }
+                    Some(_) => {}
+                    None => thread::sleep(Duration::from_millis(1)),
+                }
+            }
+        };
+
+        let log = std::sync::Arc::new(std::sync::Mutex::new(ReownerLog::default()));
+        let shared = log.clone();
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let thread = thread::spawn(move || {
+            let mut text = SAMPLE.as_bytes().to_vec();
+            let mut rich = Some(RICH_HTML.as_bytes().to_vec());
+            // Ends when the test drops the sender, or at the latest after this.
+            let deadline = Instant::now() + 4 * DEADLINE;
+            while Instant::now() < deadline {
+                if !matches!(
+                    stopped.try_recv(),
+                    Err(std::sync::mpsc::TryRecvError::Empty)
+                ) {
+                    return;
+                }
+                let event = match conn.poll_for_event().unwrap() {
+                    Some(event) => event,
+                    None => {
+                        thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                };
+                let request = match event {
+                    Event::SelectionRequest(request) => request,
+                    Event::SelectionClear(_) => {
+                        let listed = fetch(&conn, targets)
+                            .and_then(|r| r.value32().map(|v| v.collect::<Vec<u32>>()))
+                            .unwrap_or_default();
+                        if let Some(read) = fetch(&conn, utf8) {
+                            text = read.value;
+                        }
+                        if reoffer == Reoffer::WhatItRead {
+                            rich = if listed.contains(&html) {
+                                fetch(&conn, html).map(|r| r.value)
+                            } else {
+                                None
+                            };
+                        }
+                        {
+                            let mut log = shared.lock().unwrap();
+                            log.losses += 1;
+                            log.texts.push(String::from_utf8_lossy(&text).into_owned());
+                            log.last_loss = Some(Instant::now());
+                        }
+                        own(&conn);
+                        conn.flush().unwrap();
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let (requestor, property) = (request.requestor, request.property);
+                let stored = if request.target == utf8 {
+                    conn.change_property8(PropMode::REPLACE, requestor, property, utf8, &text)
+                        .unwrap();
+                    property
+                } else if request.target == html
+                    && let Some(rich) = &rich
+                {
+                    conn.change_property8(PropMode::REPLACE, requestor, property, html, rich)
+                        .unwrap();
+                    property
+                } else if request.target == targets {
+                    let mut offer = vec![targets, utf8];
+                    offer.extend(rich.is_some().then_some(html));
+                    conn.change_property32(
+                        PropMode::REPLACE,
+                        requestor,
+                        property,
+                        AtomEnum::ATOM,
+                        &offer,
+                    )
+                    .unwrap();
+                    property
+                } else {
+                    x11rb::NONE
+                };
+                let notify = SelectionNotifyEvent {
+                    response_type: SELECTION_NOTIFY_EVENT,
+                    sequence: 0,
+                    time: request.time,
+                    requestor,
+                    selection: request.selection,
+                    target: request.target,
+                    property: stored,
+                };
+                conn.send_event(false, requestor, EventMask::NO_EVENT, notify)
+                    .unwrap();
+                conn.flush().unwrap();
+            }
+        });
+        Reowner {
+            log,
+            stop: Some(stop),
+            thread: Some(thread),
+        }
+    }
+
+    /// Waits until the clipboard was taken from this program at least once and then not
+    /// for `QUIET`, and returns how often it was taken and the texts it read.
+    fn settled(&self) -> (usize, Vec<String>) {
+        wait_for("the takeovers to end", || {
+            let log = self.log.lock().unwrap();
+            let quiet = log.last_loss?.elapsed() >= QUIET;
+            quiet.then(|| (log.losses, log.texts.clone()))
+        })
+    }
+}
+
+impl Drop for Reowner {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let result = thread.join();
+            if !thread::panicking() {
+                result.unwrap();
+            }
+        }
+    }
+}
+
+/// A clipboard manager that takes the clipboard back after every change of owner, with
+/// the targets it read, gets a bounded number of writes. Its copies of Sagiri's output
+/// are not obfuscated again, and no `text/html` is left.
+#[test]
+#[ignore = "needs an X server; run scripts/x11-test.sh"]
+fn x11_reowning_copier_ends_without_html() {
+    let session = Session::start("");
+    assert_eq!(session.send("start"), "active");
+    let owner = Reowner::start(Reoffer::WhatItRead);
+    let (losses, texts) = owner.settled();
+    assert!((2..=TAKEOVER_BOUND).contains(&losses), "{losses} takeovers");
+    let first = &texts[0];
+    assert!(
+        !first.contains(SAMPLE_IP),
+        "the first write kept the original"
+    );
+    assert!(texts.iter().all(|t| t == first), "the output drifted");
+    let targets = wait_for("the clipboard to list its targets", clipboard_targets);
+    assert!(
+        !targets.iter().any(|t| t == "text/html"),
+        "text/html survived: {targets:?}"
+    );
+    assert_eq!(Clipboard::new().text().as_deref(), Some(first.as_str()));
+}
+
+/// A program that takes the clipboard back after every change of owner and always adds
+/// its own `text/html` gets at most the bounded number of writes. Its `text/html` stays
+/// afterwards: the accepted limit of G6.
+#[test]
+#[ignore = "needs an X server; run scripts/x11-test.sh"]
+fn x11_reowning_rich_owner_gets_bounded_writes() {
+    let session = Session::start("");
+    assert_eq!(session.send("start"), "active");
+    let owner = Reowner::start(Reoffer::OwnHtml);
+    let (losses, texts) = owner.settled();
+    assert!((2..=TAKEOVER_BOUND).contains(&losses), "{losses} takeovers");
+    let first = &texts[0];
+    assert!(
+        !first.contains(SAMPLE_IP),
+        "the first write kept the original"
+    );
+    assert!(texts.iter().all(|t| t == first), "the output drifted");
+    let targets = wait_for("the clipboard to list its targets", clipboard_targets);
+    assert!(targets.iter().any(|t| t == "text/html"), "{targets:?}");
+}
+
 /// The colours of the tray icon, as `src/session/tray.rs` defines them.
 const TRAY_ACTIVE: (u8, u8, u8) = (0x2f, 0xb3, 0x44);
 const TRAY_INACTIVE: (u8, u8, u8) = (0x90, 0x90, 0x90);

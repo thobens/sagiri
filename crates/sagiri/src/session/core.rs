@@ -44,11 +44,13 @@ pub enum Event {
 pub enum Outcome {
     /// The session is inactive; the selection was not touched.
     Inactive,
-    /// The text was obfuscated and written back.
+    /// The text was obfuscated and written back, or it was one of this session's
+    /// recent outputs offered by another owner and was written back unchanged.
     Replaced,
     /// The text is what this session last wrote to the selection, and the selection is
     /// still held by the owner it had right after that write. Where the owner cannot be
-    /// determined, the text alone decides.
+    /// determined, the text alone decides. Also a recent output that other owners have
+    /// offered back `MAX_TAKEOVERS` times since the last text that was not an output.
     Own,
     /// Files or other content without text; nothing was written.
     Skipped,
@@ -64,23 +66,67 @@ pub enum Exit {
     BackendLost,
 }
 
-/// The last write of this session to one selection.
-struct Written {
+/// How many outputs per selection count as Sagiri's own, whoever offers them.
+const RECENT_OUTPUTS: usize = 4;
+
+/// How often another owner may offer one of Sagiri's recent outputs back before the
+/// session stops writing it again. See `Session::on_change`.
+const MAX_TAKEOVERS: u32 = 3;
+
+/// One recent output of this session to a selection.
+struct Output {
     /// Sagiri's own output, never an original. It lives in memory only.
     text: String,
-    /// Who owned the selection right after the write; `None` if that was not known.
+    /// How often another owner offered this text back and the session wrote it again,
+    /// since the last text that was not an output.
+    takeovers: u32,
+}
+
+/// The recent writes of this session to one selection.
+#[derive(Default)]
+struct History {
+    /// Oldest first; the last entry is the last write.
+    outputs: std::collections::VecDeque<Output>,
+    /// Who owned the selection right after the last write; `None` if that was not known.
     owner: Option<Owner>,
 }
 
-/// The last write of this session to each selection.
+impl History {
+    fn last(&self) -> Option<&Output> {
+        self.outputs.back()
+    }
+
+    fn find(&self, text: &str) -> Option<&Output> {
+        self.outputs.iter().find(|o| o.text == text)
+    }
+
+    /// Records a write of `text` with the owner it left. An equal older entry is
+    /// replaced, so every text appears once.
+    fn record(&mut self, text: String, takeovers: u32, owner: Option<Owner>) {
+        self.outputs.retain(|o| o.text != text);
+        if self.outputs.len() == RECENT_OUTPUTS {
+            self.outputs.pop_front();
+        }
+        self.outputs.push_back(Output { text, takeovers });
+        self.owner = owner;
+    }
+
+    fn reset_takeovers(&mut self) {
+        for output in &mut self.outputs {
+            output.takeovers = 0;
+        }
+    }
+}
+
+/// The recent writes of this session to each selection.
 #[derive(Default)]
 struct LastWritten {
-    clipboard: Option<Written>,
-    primary: Option<Written>,
+    clipboard: History,
+    primary: History,
 }
 
 impl LastWritten {
-    fn slot(&mut self, selection: Selection) -> &mut Option<Written> {
+    fn slot(&mut self, selection: Selection) -> &mut History {
         match selection {
             Selection::Clipboard => &mut self.clipboard,
             Selection::Primary => &mut self.primary,
@@ -147,6 +193,17 @@ impl Session {
     }
 
     /// Reacts to a change of `selection`.
+    ///
+    /// A text that is not one of the last few outputs of this session to `selection` is
+    /// obfuscated and written back. A text that is one of them, offered by another owner
+    /// than the one the last write left, is Sagiri's output copied back: it is written
+    /// again unchanged, so that the other owner's rich formats such as `text/html` do not
+    /// survive, and it is not obfuscated a second time, so that it does not drift into
+    /// the replacement of the replacement. A program that takes the selection back after
+    /// every change of owner would make that go on without end; therefore each output is
+    /// written again at most `MAX_TAKEOVERS` (3) times, after that it counts as own and
+    /// the other program's offer, with its formats, stays. A text that is not an output
+    /// resets the counts.
     pub fn on_change(&mut self, selection: Selection) -> Outcome {
         if !self.active {
             return Outcome::Inactive;
@@ -159,14 +216,25 @@ impl Session {
         if self.is_own(selection, &text) {
             return Outcome::Own;
         }
-        let out = self.engine.obfuscate(&text);
+        let history = self.last_written.slot(selection);
+        let (out, takeovers, new_text) = match history.find(&text) {
+            Some(output) if output.takeovers >= MAX_TAKEOVERS => return Outcome::Own,
+            Some(output) => {
+                let takeovers = output.takeovers + 1;
+                (text, takeovers, false)
+            }
+            None => {
+                history.reset_takeovers();
+                (self.engine.obfuscate(&text), 0, true)
+            }
+        };
         let before = self.clipboard.owner(selection);
         if self.clipboard.write_text(selection, &out).is_err() {
             return self.fail(selection);
         }
         // The owner is read right after the write, before anything else happens.
-        self.remember(selection, out.clone(), before);
-        if selection == Selection::Clipboard && self.primary == PrimaryMode::Mirror {
+        self.remember(selection, out.clone(), takeovers, before);
+        if new_text && selection == Selection::Clipboard && self.primary == PrimaryMode::Mirror {
             self.mirror(&out);
         }
         Outcome::Replaced
@@ -178,13 +246,11 @@ impl Session {
     /// `text/html`, must not survive. Where either owner is unknown, the text decides:
     /// writing again would cause a change of its own, and so on without end.
     fn is_own(&mut self, selection: Selection, text: &str) -> bool {
-        let Some(written) = self.last_written.slot(selection) else {
-            return false;
-        };
-        if written.text != text {
+        let history = self.last_written.slot(selection);
+        if history.last().is_none_or(|last| last.text != text) {
             return false;
         }
-        let Some(after_write) = written.owner else {
+        let Some(after_write) = history.owner else {
             return true;
         };
         match self.clipboard.owner(selection) {
@@ -198,13 +264,21 @@ impl Session {
     /// of its own, which the X server need not order after the write: an owner that is
     /// still `before` may be the previous program, not Sagiri. Then no owner is stored,
     /// and the text alone decides, so that Sagiri never takes its own output for another
-    /// program's copy and obfuscates it twice.
-    fn remember(&mut self, selection: Selection, out: String, before: Option<Owner>) {
+    /// program's copy and writes it again.
+    fn remember(
+        &mut self,
+        selection: Selection,
+        out: String,
+        takeovers: u32,
+        before: Option<Owner>,
+    ) {
         let owner = self
             .clipboard
             .owner(selection)
             .filter(|&o| Some(o) != before);
-        *self.last_written.slot(selection) = Some(Written { text: out, owner });
+        self.last_written
+            .slot(selection)
+            .record(out, takeovers, owner);
     }
 
     /// Writes the clipboard's new text to PRIMARY too. A failure is reported but does not
@@ -212,7 +286,7 @@ impl Session {
     fn mirror(&mut self, out: &str) {
         let before = self.clipboard.owner(Selection::Primary);
         if self.clipboard.write_text(Selection::Primary, out).is_ok() {
-            self.remember(Selection::Primary, out.to_string(), before);
+            self.remember(Selection::Primary, out.to_string(), 0, before);
         } else {
             self.notifier.notify(Notice::PrimaryNotUpdated);
         }
@@ -405,10 +479,164 @@ mod tests {
         sel.set(Clip, text(&out));
         assert_eq!(s.on_change(Clip), Outcome::Replaced);
         assert_eq!(sel.writes(Clip), 2);
-        assert_eq!(sel.get(Clip), text(&obfuscated(&out)));
+        // Written again unchanged, not obfuscated a second time.
+        assert_eq!(sel.get(Clip), text(&out));
         // The second write is own again.
         assert_eq!(s.on_change(Clip), Outcome::Own);
         assert_eq!(sel.writes(Clip), 2);
+    }
+
+    /// Calls `on_change` until it answers `Own`, at most `limit` times, and returns the
+    /// outcomes.
+    fn until_own(s: &mut Session, selection: Selection, limit: usize) -> Vec<Outcome> {
+        let mut outcomes = Vec::new();
+        while outcomes.len() < limit {
+            let outcome = s.on_change(selection);
+            outcomes.push(outcome);
+            if outcome == Outcome::Own {
+                break;
+            }
+        }
+        outcomes
+    }
+
+    /// The writes that a program re-owning after every write gets: the first one plus
+    /// `MAX_TAKEOVERS` more.
+    const BOUND: usize = 1 + MAX_TAKEOVERS as usize;
+
+    /// A program that takes the selection back with the same text after every write
+    /// gets a bounded number of writes, then its copy counts as own.
+    #[test]
+    fn reowning_owner_ends_after_bound() {
+        for (selection, mode) in [(Clip, PrimaryMode::Off), (Primary, PrimaryMode::Watch)] {
+            for input in [SAMPLE, "nothing to see"] {
+                let (mut s, sel, _) = active_with(mode);
+                sel.reown_after_write(selection, true);
+                sel.set(selection, text(input));
+                let outcomes = until_own(&mut s, selection, 20);
+                assert_eq!(outcomes.len(), BOUND + 1, "{selection:?} {input}");
+                assert!(outcomes[..BOUND].iter().all(|&o| o == Outcome::Replaced));
+                assert_eq!(sel.writes(selection), BOUND, "{selection:?} {input}");
+                assert_eq!(sel.get(selection), text(&obfuscated(input)));
+                // Further takeovers by the same program are not answered.
+                sel.new_owner(selection);
+                assert_eq!(s.on_change(selection), Outcome::Own);
+                assert_eq!(sel.writes(selection), BOUND);
+            }
+        }
+    }
+
+    /// The bound counts per selection: takeovers on PRIMARY do not use up those of the
+    /// clipboard.
+    #[test]
+    fn takeover_bound_is_per_selection() {
+        let (mut s, sel, _) = active_with(PrimaryMode::Watch);
+        sel.reown_after_write(Primary, true);
+        sel.set(Primary, text(SAMPLE));
+        assert_eq!(until_own(&mut s, Primary, 20).len(), BOUND + 1);
+        sel.reown_after_write(Clip, true);
+        sel.set(Clip, text(SAMPLE));
+        assert_eq!(until_own(&mut s, Clip, 20).len(), BOUND + 1);
+        assert_eq!(sel.writes(Clip), BOUND);
+        assert_eq!(sel.get(Clip), text(&obfuscated(SAMPLE)));
+    }
+
+    #[test]
+    fn output_copied_back_once_is_taken_over_once() {
+        let (mut s, sel, _) = active();
+        let out = obfuscated(SAMPLE);
+        sel.set(Clip, text(SAMPLE));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        assert_eq!(s.on_change(Clip), Outcome::Own);
+        // A person copies the output again in an editor.
+        sel.set(Clip, text(&out));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        assert_eq!(sel.writes(Clip), 2);
+        assert_eq!(sel.get(Clip), text(&out));
+        assert_eq!(s.on_change(Clip), Outcome::Own);
+        assert_eq!(sel.writes(Clip), 2);
+    }
+
+    /// A program that copies back every text it sees: each round offers Sagiri's
+    /// output, which is written back unchanged, never the replacement of the
+    /// replacement.
+    #[test]
+    fn output_with_finding_does_not_drift() {
+        let (mut s, sel, _) = active();
+        let out = obfuscated(SAMPLE);
+        assert_ne!(
+            obfuscated(&out),
+            out,
+            "the output must have a finding of its own"
+        );
+        sel.set(Clip, text(SAMPLE));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        for _ in 0..10 {
+            let now = sel.get(Clip);
+            sel.set(Clip, now);
+            s.on_change(Clip);
+            assert_eq!(sel.get(Clip), text(&out));
+        }
+        assert_eq!(sel.writes(Clip), BOUND);
+    }
+
+    /// An older output that comes back is not obfuscated again either.
+    #[test]
+    fn older_output_does_not_drift() {
+        let (mut s, sel, _) = active();
+        let first = obfuscated(SAMPLE);
+        sel.set(Clip, text(SAMPLE));
+        s.on_change(Clip);
+        sel.set(Clip, text("mail 192.0.2.7 now"));
+        s.on_change(Clip);
+        sel.set(Clip, text(&first));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        assert_eq!(sel.get(Clip), text(&first));
+    }
+
+    #[test]
+    fn new_text_from_reowning_owner_is_obfuscated() {
+        let (mut s, sel, _) = active();
+        sel.reown_after_write(Clip, true);
+        sel.set(Clip, text(SAMPLE));
+        until_own(&mut s, Clip, 20);
+        let writes = sel.writes(Clip);
+        // The same program now offers a new text.
+        let other = "mail 192.0.2.7 now";
+        sel.set(Clip, text(other));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        assert_eq!(sel.get(Clip), text(&obfuscated(other)));
+        assert_eq!(sel.writes(Clip), writes + 1);
+    }
+
+    /// A text that is not an output resets the counts: a person who copies the output
+    /// again later is taken over again.
+    #[test]
+    fn new_text_resets_the_takeover_count() {
+        let (mut s, sel, _) = active();
+        let out = obfuscated(SAMPLE);
+        sel.reown_after_write(Clip, true);
+        sel.set(Clip, text(SAMPLE));
+        until_own(&mut s, Clip, 20);
+        sel.reown_after_write(Clip, false);
+        sel.set(Clip, text("something else"));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        sel.set(Clip, text(&out));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        assert_eq!(sel.get(Clip), text(&out));
+    }
+
+    /// Writing an output again unchanged does not touch PRIMARY: it already holds that
+    /// output from the first write.
+    #[test]
+    fn takeover_is_not_mirrored() {
+        let (mut s, sel, _) = active_with(PrimaryMode::Mirror);
+        sel.set(Clip, text(SAMPLE));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        sel.set(Clip, text(&obfuscated(SAMPLE)));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        assert_eq!(sel.writes(Clip), 2);
+        assert_eq!(sel.writes(Primary), 1);
     }
 
     #[test]
