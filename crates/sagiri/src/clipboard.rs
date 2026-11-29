@@ -369,8 +369,11 @@ mod fake {
         pub fn content(&self) -> String {
             self.0.borrow().content.clone()
         }
+        /// Makes every read fail with the default error, or no read fail.
         pub fn fail_get(&self, fail: bool) {
-            self.0.borrow_mut().fail_get = fail;
+            let mut s = self.0.borrow_mut();
+            s.fail_get = fail;
+            s.get_error = None;
         }
         /// Makes every read fail with `message` as the error.
         pub fn fail_get_with(&self, message: &str) {

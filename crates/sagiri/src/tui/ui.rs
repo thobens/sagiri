@@ -36,6 +36,11 @@ const TAB_WIDTH: usize = 4;
 ///   and U+FFFC OBJECT REPLACEMENT CHARACTER.
 ///
 /// Control characters (`General_Category=Cc`) are covered by `char::is_control`.
+///
+/// Whole properties are taken on purpose, so some characters that fonts do draw are shown
+/// as `·` too: the Arabic number signs U+0600..U+0605, U+06DD and U+08E2, the Kaithi
+/// number sign U+110BD, the Bassa Vah tones U+16AF0..U+16AF4 and the Vedic signs U+1CD4
+/// and U+1CE2..U+1CE8.
 const UNSAFE_RANGES: &[(char, char)] = &[
     ('\u{ad}', '\u{ad}'),       // DI, Cf
     ('\u{334}', '\u{338}'),     // ccc=1
@@ -100,7 +105,7 @@ fn is_unsafe(c: char) -> bool {
 }
 
 /// Columns a char takes on screen after the display rules (a tab is four spaces, any other
-/// control or invisible format character is one `·`).
+/// character of `is_unsafe`, see `UNSAFE_RANGES`, is one `·`).
 fn char_width(c: char) -> usize {
     match c {
         '\t' => TAB_WIDTH,
