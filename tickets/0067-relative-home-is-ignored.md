@@ -1,7 +1,7 @@
 ---
 id: "0067"
 title: Ignore a relative HOME when resolving paths
-status: todo
+status: done
 depends_on: ["0002"]
 ---
 

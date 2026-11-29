@@ -513,6 +513,9 @@ Paths follow the XDG Base Directory specification, resolved in `paths.rs` only.
 | Session socket | `$XDG_RUNTIME_DIR/sagiri/session.sock` | none: an error |
 
 - An unset, empty or relative `XDG_*` value is ignored and the default is used.
+- An empty or relative `HOME` is ignored like an unset one. Without a usable `HOME` the `~`
+  defaults do not exist: no config file is read, and the key needs `--key-file` or
+  `SAGIRI_KEY_FILE`.
 - `XDG_RUNTIME_DIR` is the exception: it has no default. If it is unset, empty or relative,
   `sagiri-session` needs `--socket <PATH>`. The directory `sagiri/` is created with mode
   0700. The socket carries commands and states, never text from the clipboard.

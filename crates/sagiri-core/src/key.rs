@@ -503,7 +503,7 @@ fn nibble(c: u8) -> Option<u8> {
 /// # Errors
 ///
 /// [`PathError::NoHome`] if neither the flag nor `SAGIRI_KEY_FILE` is given and the data
-/// directory needs `HOME`, which is unset or empty.
+/// directory needs `HOME`, which is unset, empty or relative.
 ///
 /// ```
 /// use sagiri_core::key::resolve_path;

@@ -16,8 +16,8 @@ pub type EnvLookup<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 /// Errors resolving a Sagiri path.
 #[derive(Debug, thiserror::Error)]
 pub enum PathError {
-    /// `HOME` was needed but is unset or empty.
-    #[error("HOME is not set; set HOME or the relevant XDG_* variable")]
+    /// `HOME` was needed but is unset, empty or relative.
+    #[error("HOME is not set to an absolute path; set HOME or the relevant XDG_* variable")]
     NoHome,
     /// `XDG_RUNTIME_DIR` is unset, empty or relative. There is no fallback.
     #[error("XDG_RUNTIME_DIR is not set to an absolute path")]
@@ -38,11 +38,13 @@ pub fn config_dir() -> Result<PathBuf, PathError> {
 /// Like [`config_dir`] with an explicit environment.
 ///
 /// An `XDG_CONFIG_HOME` that is unset, empty or relative is ignored, as the XDG base
-/// directory specification requires, and `$HOME/.config/sagiri` is used instead.
+/// directory specification requires, and `$HOME/.config/sagiri` is used instead. A
+/// relative or empty `HOME` is ignored too, so that no path below the current directory
+/// is ever used.
 ///
 /// # Errors
 ///
-/// [`PathError::NoHome`] if the fallback is needed and `HOME` is unset or empty.
+/// [`PathError::NoHome`] if the fallback is needed and `HOME` is unset, empty or relative.
 ///
 /// ```
 /// use sagiri_core::paths::config_dir_with;
@@ -80,11 +82,12 @@ pub fn data_dir() -> Result<PathBuf, PathError> {
 /// Like [`data_dir`] with an explicit environment.
 ///
 /// An `XDG_DATA_HOME` that is unset, empty or relative is ignored and
-/// `$HOME/.local/share/sagiri` is used instead.
+/// `$HOME/.local/share/sagiri` is used instead. A relative or empty `HOME` is ignored
+/// too, so that a key is never created below the current directory.
 ///
 /// # Errors
 ///
-/// [`PathError::NoHome`] if the fallback is needed and `HOME` is unset or empty.
+/// [`PathError::NoHome`] if the fallback is needed and `HOME` is unset, empty or relative.
 ///
 /// ```
 /// use sagiri_core::paths::{PathError, data_dir_with};
@@ -100,6 +103,9 @@ pub fn data_dir() -> Result<PathBuf, PathError> {
 ///
 /// let empty = |_: &str| None;
 /// assert!(matches!(data_dir_with(&empty), Err(PathError::NoHome)));
+///
+/// let relative = |k: &str| (k == "HOME").then(|| OsString::from("relhome"));
+/// assert!(matches!(data_dir_with(&relative), Err(PathError::NoHome)));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn data_dir_with(env: EnvLookup<'_>) -> Result<PathBuf, PathError> {
@@ -152,8 +158,9 @@ fn xdg_dir(env: EnvLookup<'_>, var: &str, default_rel: &str) -> Result<PathBuf, 
             return Ok(p.join("sagiri"));
         }
     }
-    match env("HOME") {
-        Some(h) if !h.is_empty() => Ok(PathBuf::from(h).join(default_rel).join("sagiri")),
+    // An empty HOME is not absolute either, so one check covers both.
+    match env("HOME").map(PathBuf::from) {
+        Some(h) if h.is_absolute() => Ok(h.join(default_rel).join("sagiri")),
         _ => Err(PathError::NoHome),
     }
 }
@@ -218,6 +225,29 @@ mod tests {
                 assert!(matches!(f(&env), Err(PathError::NoHome)));
             }
         }
+    }
+
+    #[test]
+    fn relative_home_is_ignored() {
+        for (var, f, _) in CASES {
+            for pairs in [
+                vec![("HOME", "relhome")],
+                vec![("HOME", "./relhome")],
+                vec![(var, "rel"), ("HOME", "relhome")],
+            ] {
+                let env = env_of(&pairs);
+                assert!(matches!(f(&env), Err(PathError::NoHome)), "{pairs:?}");
+            }
+        }
+        let env = env_of(&[("HOME", "relhome")]);
+        assert!(matches!(
+            crate::key::resolve_path(None, &env),
+            Err(PathError::NoHome)
+        ));
+        assert_eq!(
+            PathError::NoHome.to_string(),
+            "HOME is not set to an absolute path; set HOME or the relevant XDG_* variable"
+        );
     }
 
     #[test]

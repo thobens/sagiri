@@ -90,6 +90,27 @@ fn key_is_created_under_xdg_data_home() {
 }
 
 #[test]
+fn relative_home_creates_no_key() {
+    let dir = TempDir::new().unwrap();
+    let out = assert_cmd::Command::cargo_bin("sagiri")
+        .unwrap()
+        .current_dir(dir.path())
+        .env_remove("SAGIRI_KEY_FILE")
+        .env_remove("SAGIRI_CONFIG")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env("HOME", "relhome")
+        .write_stdin("a 198.51.100.7 b\n")
+        .assert()
+        .code(1)
+        .get_output()
+        .clone();
+    assert!(out.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("198.51.100.7"));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn env_key_file_is_used() {
     let dir = TempDir::new().unwrap();
     let key = dir.path().join("from-env");
