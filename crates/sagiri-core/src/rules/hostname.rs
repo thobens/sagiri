@@ -1,5 +1,6 @@
 //! Hostname rule and the hostname mapping shared with the URL rule.
 
+use std::net::Ipv4Addr;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -7,6 +8,7 @@ use regex::Regex;
 
 use crate::key::Scheme;
 use crate::rule::{Context, Kind, Rule};
+use crate::rules::ip::{parse_v4_lenient, pseudonymize_v4, v4_never_replaced};
 
 /// Top-level domains that are also common file extensions or identifiers in code. A bare
 /// name ending in one of these is not reported. Keep sorted.
@@ -202,6 +204,31 @@ fn has_known_suffix_lower(lower: &str) -> bool {
 /// assert!(pseudonymize("db01.corp", &ctx).ends_with(".corp"));
 /// assert!(!pseudonymize("db01.acme", &ctx).ends_with(".acme"));
 /// ```
+///
+/// Under `sagiri/v2` an IPv4 address written inside a name gets the replacement of the
+/// address alone, in the same notation: as the four leading labels (`192.0.2.10.nip.io`),
+/// as the four labels before `in-addr.arpa`, reversed (`10.2.0.192.in-addr.arpa`), or as
+/// four numbers joined by `-` inside one label (`ip-192-0-2-10.ec2.internal`). The mapped
+/// octets have their own number of digits. The other labels, and the rest of a label that
+/// holds an address, are replaced as above. An address that the IPv4 rule does not replace
+/// (`127.0.0.1`, or one the allowlist covers) is kept. Under `sagiri/v1` such labels are
+/// replaced as any other label.
+///
+/// ```
+/// use sagiri_core::key::{Key, Scheme};
+/// use sagiri_core::rules::{hostname::pseudonymize, ip::pseudonymize_v4};
+/// use std::net::Ipv4Addr;
+/// # use sagiri_core::{engine::Engine, pseudo::Pseudonymizer, rules::default_rules};
+/// let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);
+/// # let engine = Engine::new(Pseudonymizer::new(&key), default_rules());
+/// let ctx = engine.context();
+///
+/// let fake = pseudonymize_v4(Ipv4Addr::new(192, 0, 2, 10), ctx.pseudo()).to_string();
+/// let name = pseudonymize("192.0.2.10.nip.io", &ctx);
+/// assert!(name.starts_with(&format!("{fake}.")));
+///
+/// assert!(pseudonymize("127.0.0.1.nip.io", &ctx).starts_with("127.0.0.1."));
+/// ```
 pub fn pseudonymize(host: &str, ctx: &Context<'_>) -> String {
     if ctx.is_allowed(host) {
         return host.to_string();
@@ -232,17 +259,43 @@ pub fn pseudonymize(host: &str, ctx: &Context<'_>) -> String {
     } else {
         name.len() - suffix_len - 1
     };
+    // From `sagiri/v2` on, labels that spell an IPv4 address get the address mapping.
+    let addresses = ctx.scheme() != Scheme::V1;
+    let mut whole = if addresses {
+        address_labels(&lower, name[..head_end].split('.').count(), ctx)
+    } else {
+        Vec::new()
+    };
     let mut out = String::with_capacity(host.len());
     let mut offset = 0;
-    for label in name[..head_end].split('.') {
+    for (i, label) in name[..head_end].split('.').enumerate() {
         let seed = &lower[offset..];
+        offset += label.len() + 1;
+        if let Some(fixed) = whole.get_mut(i).and_then(Option::take) {
+            out.push_str(&fixed);
+            out.push('.');
+            continue;
+        }
         let shape = match label.get(..4) {
             Some(p) if p.eq_ignore_ascii_case("xn--") => &label[4..],
             _ => label,
         };
-        out.push_str(&ctx.pseudo().mimic("hostname", seed.as_bytes(), shape));
+        let fake = ctx.pseudo().mimic("hostname", seed.as_bytes(), shape);
+        match addresses.then(|| dashed_address(shape)).flatten() {
+            Some((range, octets)) => {
+                // `mimic` keeps the number of characters, so the address sits at the same
+                // character position in `fake` as in `shape`.
+                let before = shape[..range.start].chars().count();
+                out.extend(fake.chars().take(before));
+                match map_octets(octets, ctx) {
+                    Some(m) => out.push_str(&format!("{}-{}-{}-{}", m[0], m[1], m[2], m[3])),
+                    None => out.push_str(&shape[range.clone()]),
+                }
+                out.extend(fake.chars().skip(before + range.len()));
+            }
+            None => out.push_str(&fake),
+        }
         out.push('.');
-        offset += label.len() + 1;
     }
     if suffix_len == 0 {
         out.pop();
@@ -251,6 +304,87 @@ pub fn pseudonymize(host: &str, ctx: &Context<'_>) -> String {
     }
     out.push_str(dot);
     out
+}
+
+/// The octets of four parts that are each a decimal number from 0 to 255 with one to three
+/// digits, as the IPv4 rule reads them (leading zeros are decimal). No part holds a `.`.
+fn parse_octets(parts: &[&str]) -> Option<[u8; 4]> {
+    if parts.len() != 4 {
+        return None;
+    }
+    parse_v4_lenient(&parts.join(".")).map(|a| a.octets())
+}
+
+/// The octets of the replacement of the address `octets`, as the IPv4 rule gives it, or
+/// `None` if that rule keeps the address: it is never replaced or the allowlist covers it.
+fn map_octets(octets: [u8; 4], ctx: &Context<'_>) -> Option<[u8; 4]> {
+    let addr = Ipv4Addr::from(octets);
+    if v4_never_replaced(addr) || ctx.is_allowed(&addr.to_string()) {
+        return None;
+    }
+    Some(pseudonymize_v4(addr, ctx.pseudo()).octets())
+}
+
+/// The replacements of the whole labels of a name that spell an IPv4 address, one slot per
+/// label of the head (the `head_count` labels left of the kept suffix); the other slots are
+/// `None`. `lower` is the lower-cased name without a trailing dot.
+///
+/// Two notations: the four labels before `in-addr.arpa`, reversed, and else the four
+/// leading labels. A kept address keeps its labels as written.
+fn address_labels(lower: &str, head_count: usize, ctx: &Context<'_>) -> Vec<Option<String>> {
+    let all: Vec<&str> = lower.split('.').collect();
+    let mut out = vec![None; head_count];
+    let n = all.len();
+    let reverse = (n >= 6 && ends_with_domain(lower, "in-addr.arpa"))
+        .then(|| n - 6)
+        .filter(|&first| first + 4 <= head_count)
+        .and_then(|first| {
+            let mut octets = parse_octets(&all[first..first + 4])?;
+            octets.reverse();
+            Some((first, octets, true))
+        });
+    let leading = || {
+        (head_count >= 4)
+            .then(|| parse_octets(&all[..4]))
+            .flatten()
+            .map(|octets| (0, octets, false))
+    };
+    let Some((first, octets, reversed)) = reverse.or_else(leading) else {
+        return out;
+    };
+    let labels: Vec<String> = match map_octets(octets, ctx) {
+        Some(mut mapped) => {
+            if reversed {
+                mapped.reverse();
+            }
+            mapped.iter().map(u8::to_string).collect()
+        }
+        None => all[first..first + 4]
+            .iter()
+            .map(|l| l.to_string())
+            .collect(),
+    };
+    for (slot, label) in out[first..first + 4].iter_mut().zip(labels) {
+        *slot = Some(label);
+    }
+    out
+}
+
+/// The first IPv4 address inside one label written as four numbers joined by `-`: its
+/// byte range in `label` and its octets. Each number is a whole part of the label between
+/// its start, its end and single `-`: `node-10-20-30-40` holds one, `v1-2-3-4-rc1` none.
+fn dashed_address(label: &str) -> Option<(Range<usize>, [u8; 4])> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for part in label.split('-') {
+        parts.push((start, part));
+        start += part.len() + 1;
+    }
+    parts.windows(4).find_map(|w| {
+        let texts: Vec<&str> = w.iter().map(|&(_, p)| p).collect();
+        let octets = parse_octets(&texts)?;
+        Some((w[0].0..w[3].0 + w[3].1.len(), octets))
+    })
 }
 
 /// Detects and replaces bare hostnames.
@@ -570,6 +704,156 @@ mod tests {
         let p1 = Pseudonymizer::new(&Key::from_bytes(std::array::from_fn(|i| i as u8)));
         let v1_first = p1.mimic("hostname", b"payments.acme-prod", "payments");
         assert_eq!(map("payments.acme-prod"), format!("{v1_first}.acme-prod"));
+    }
+
+    fn key_v2() -> Key {
+        Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2)
+    }
+
+    fn mapped_v2(addr: &str) -> Ipv4Addr {
+        pseudonymize_v4(addr.parse().unwrap(), &Pseudonymizer::new(&key_v2()))
+    }
+
+    /// The address written in `name` in one of the three notations.
+    fn read_back(name: &str) -> Ipv4Addr {
+        let labels: Vec<&str> = name.split('.').collect();
+        if name.ends_with(".in-addr.arpa") {
+            let mut octets = parse_octets(&labels[..4]).unwrap();
+            octets.reverse();
+            return Ipv4Addr::from(octets);
+        }
+        if let Some(octets) = labels.get(..4).and_then(parse_octets) {
+            return Ipv4Addr::from(octets);
+        }
+        Ipv4Addr::from(dashed_address(labels[0]).unwrap().1)
+    }
+
+    #[test]
+    fn address_in_name_maps_like_the_bare_address() {
+        for (name, addr) in [
+            ("10.20.30.40.nip.io", "10.20.30.40"),
+            ("192.0.2.10.nip.io", "192.0.2.10"),
+            ("010.020.030.040.nip.io", "10.20.30.40"),
+            ("1.2.3.4.5.acme-corp.com", "1.2.3.4"),
+            ("40.30.20.10.in-addr.arpa", "10.20.30.40"),
+            ("10.2.0.192.in-addr.arpa", "192.0.2.10"),
+            ("ip-10-20-30-40.ec2.internal", "10.20.30.40"),
+            ("ip-192-0-2-10.eu.compute.internal", "192.0.2.10"),
+            ("node-10-20-30-40.acme-corp.com", "10.20.30.40"),
+            ("10-20-30-40-db.acme-corp.com", "10.20.30.40"),
+        ] {
+            let out = map_v2(name);
+            assert_eq!(read_back(&out), mapped_v2(addr), "{name} -> {out}");
+            assert_eq!(out.split('.').count(), name.split('.').count(), "{out}");
+        }
+        // The other labels keep their seed: the parent of the address labels is mapped as
+        // the parent alone.
+        let out = map_v2("10.20.30.40.nip.io");
+        assert_eq!(out.splitn(5, '.').nth(4).unwrap(), map_v2("nip.io"));
+        let mut reversed = mapped_v2("10.20.30.40").octets();
+        reversed.reverse();
+        assert_eq!(
+            map_v2("40.30.20.10.in-addr.arpa"),
+            format!("{}.in-addr.arpa", Ipv4Addr::from(reversed))
+        );
+        // In a dashed label the rest of the label is replaced with the seed of the label,
+        // and the labels to its right are mapped as for any name.
+        let out = map_v2("ip-10-20-30-40.ec2.internal");
+        let (first, rest) = out.split_once('.').unwrap();
+        assert_eq!(rest, map_v2("ec2.internal"));
+        let fake = Pseudonymizer::new(&key_v2()).mimic(
+            "hostname",
+            b"ip-10-20-30-40.ec2.internal",
+            "ip-10-20-30-40",
+        );
+        let [a, b, c, d] = mapped_v2("10.20.30.40").octets();
+        assert_eq!(first, format!("{}-{a}-{b}-{c}-{d}", &fake[..2]));
+        assert!(!first.starts_with("ip-"), "{out}");
+        // Case and a trailing dot do not change the mapping.
+        assert_eq!(
+            map_v2("IP-10-20-30-40.EC2.Internal.").to_ascii_lowercase(),
+            format!("{out}.")
+        );
+    }
+
+    #[test]
+    fn address_in_name_is_replaced_as_labels_under_v1() {
+        for name in [
+            "10.20.30.40.nip.io",
+            "40.30.20.10.in-addr.arpa",
+            "ip-10-20-30-40.ec2.internal",
+        ] {
+            let out = map(name);
+            let p = Pseudonymizer::new(&Key::from_bytes(std::array::from_fn(|i| i as u8)));
+            let (first, _) = name.split_once('.').unwrap();
+            let want = p.mimic("hostname", name.as_bytes(), first);
+            assert_eq!(out.split_once('.').unwrap().0, want, "{name} -> {out}");
+            assert!(same_shape(name, &out), "{name} -> {out}");
+        }
+    }
+
+    #[test]
+    fn kept_address_in_name_is_kept() {
+        let out = map_v2("127.0.0.1.nip.io");
+        assert_eq!(out, format!("127.0.0.1.{}", map_v2("nip.io")));
+        assert_eq!(map_v2("1.0.0.127.in-addr.arpa"), "1.0.0.127.in-addr.arpa");
+        let out = map_v2("ip-127-0-0-1.ec2.internal");
+        assert!(out.contains("-127-0-0-1."), "{out}");
+        assert!(!out.starts_with("ip-"), "{out}");
+    }
+
+    #[test]
+    fn allowed_address_in_name_is_kept() {
+        let allow = crate::config::Allowlist::new(&["192.0.2.10".to_string()]).unwrap();
+        let e = Engine::new(Pseudonymizer::new(&key_v2()), vec![Box::new(HostnameRule)])
+            .with_allowlist(allow);
+        let out = pseudonymize("192.0.2.10.nip.io", &e.context());
+        assert_eq!(out, format!("192.0.2.10.{}", map_v2("nip.io")));
+    }
+
+    #[test]
+    fn not_an_address() {
+        let p = Pseudonymizer::new(&key_v2());
+        for name in [
+            "v1-2-3-4-rc1.acme-corp.com",
+            "300.1.2.3.acme-corp.com",
+            "build-10-2.acme-corp.com",
+            "10--20-30-40.acme-corp.com",
+        ] {
+            let out = map_v2(name);
+            assert!(same_shape(name, &out), "{name} -> {out}");
+            // Replaced as ordinary labels: each label is `mimic` of its seed.
+            let mut want = Vec::new();
+            let mut offset = 0;
+            for label in name.strip_suffix(".com").unwrap().split('.') {
+                want.push(p.mimic("hostname", &name.as_bytes()[offset..], label));
+                offset += label.len() + 1;
+            }
+            assert_eq!(out, format!("{}.com", want.join(".")), "{name}");
+        }
+    }
+
+    #[test]
+    fn dashed_address_pattern() {
+        assert_eq!(
+            dashed_address("node-10-20-30-40"),
+            Some((5..16, [10, 20, 30, 40]))
+        );
+        assert_eq!(
+            dashed_address("10-20-30-40"),
+            Some((0..11, [10, 20, 30, 40]))
+        );
+        assert_eq!(dashed_address("a-1-2-3-4-b"), Some((2..9, [1, 2, 3, 4])));
+        for label in [
+            "v1-2-3-4-rc1",
+            "1-2-3-4x",
+            "1-2-3",
+            "10--20-30-40",
+            "256-1-2-3",
+            "1-2-3-1000",
+        ] {
+            assert_eq!(dashed_address(label), None, "{label}");
+        }
     }
 
     #[test]

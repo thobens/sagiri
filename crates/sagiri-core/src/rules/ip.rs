@@ -146,7 +146,7 @@ pub(crate) fn parse_v4_lenient(s: &str) -> Option<Ipv4Addr> {
 }
 
 /// Addresses that are never replaced: 0/8, 127/8, 224/4 and 240/4.
-fn v4_never_replaced(addr: Ipv4Addr) -> bool {
+pub(crate) fn v4_never_replaced(addr: Ipv4Addr) -> bool {
     let first = addr.octets()[0];
     first == 0 || first == 127 || first >= 224
 }

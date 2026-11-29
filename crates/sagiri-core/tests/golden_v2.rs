@@ -200,6 +200,18 @@ fn unknown_suffix_vectors() {
     ]);
 }
 
+/// Under `sagiri/v2` an IPv4 address inside a hostname gets the replacement of the bare
+/// address, in the notation of the name (ticket 0070). The last line is the bare address.
+#[test]
+fn address_in_name_vectors() {
+    check(&[
+        ("10.20.30.40.nip.io", "10.93.8.18.imu.io"),
+        ("40.30.20.10.in-addr.arpa", "18.8.93.10.in-addr.arpa"),
+        ("ip-10-20-30-40.ec2.internal", "ug-10-93-8-18.er7.internal"),
+        ("10.20.30.40", "10.93.8.18"),
+    ]);
+}
+
 #[test]
 fn email_vectors() {
     check(&[

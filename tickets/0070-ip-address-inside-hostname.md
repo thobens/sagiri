@@ -1,7 +1,7 @@
 ---
 id: "0070"
 title: Replace an IP address inside a hostname as that address
-status: todo
+status: done
 depends_on: ["0071"]
 ---
 
