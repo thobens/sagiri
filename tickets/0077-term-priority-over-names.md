@@ -1,7 +1,7 @@
 ---
 id: "0077"
 title: Give configured terms priority over names that overlap them
-status: todo
+status: done
 depends_on: ["0075"]
 ---
 

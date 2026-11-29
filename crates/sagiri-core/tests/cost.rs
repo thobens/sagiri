@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use sagiri_core::engine::Engine;
 use sagiri_core::key::{Key, Scheme};
 use sagiri_core::pseudo::Pseudonymizer;
+use sagiri_core::rule::Rule;
 use sagiri_core::rules::default_rules;
+use sagiri_core::rules::term::TermRule;
 
 const SIZE: usize = 400_000;
 const LIMIT: Duration = Duration::from_secs(10);
@@ -148,6 +150,54 @@ fn worst_case_inputs_finish_under_v2() {
         assert!(took < LIMIT, "{name}: {took:?}");
         assert_eq!(out.len(), text.len(), "{name}");
         if let Some(piece) = replaced {
+            assert!(!out.contains(piece), "{name}: {piece} is kept");
+        }
+    }
+}
+
+/// Terms that cross the end of other values, so that the engine cuts those values and
+/// searches the part before the term again (ticket 0077).
+#[test]
+fn terms_crossing_values_finish_under_v2() {
+    let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);
+    let terms = ["acme-corp.com Falcon", "a.com x", "a_a", "1 Falcon"].map(String::from);
+    let mut rules: Vec<Box<dyn Rule>> = vec![Box::new(TermRule::new(&terms).unwrap())];
+    rules.extend(default_rules());
+    let e = Engine::new(Pseudonymizer::new(&key), rules);
+    let cases = [
+        (
+            "many crossed names",
+            build("", "x.acme-corp.com Falcon ", ""),
+            Some("Falcon"),
+        ),
+        (
+            "one long url before a term",
+            build("https://acme-corp.com/", "a/", "1 Falcon"),
+            Some("Falcon"),
+        ),
+        (
+            "one long name before a term",
+            build("", "a.", "a.com x"),
+            None,
+        ),
+        (
+            "overlapping terms in names",
+            build("", "a_", "a.com x"),
+            None,
+        ),
+        (
+            "crossed names in a query",
+            build("https://acme-corp.com/?q=", "x.acme-corp.com Falcon,", ""),
+            None,
+        ),
+    ];
+    for (name, text, kept) in cases {
+        let t = Instant::now();
+        let out = e.obfuscate(&text);
+        let took = t.elapsed();
+        assert!(took < LIMIT, "{name}: {took:?}");
+        assert_eq!(out.len(), text.len(), "{name}");
+        if let Some(piece) = kept {
             assert!(!out.contains(piece), "{name}: {piece} is kept");
         }
     }

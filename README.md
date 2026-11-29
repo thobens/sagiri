@@ -358,6 +358,14 @@ before, or no longer.
   the term `Project Falcon`, `Project-Falcon`, `Project_Falcon` and `Project  Falcon` (two
   spaces) stay. A term in a query key stays too:
   `https://build.acme-corp.com/?Falcon=1`. Add every form that matters to `terms`.
+- **The rest of a term after a value that starts before it, with a key under
+  `sagiri/v1`.** Such a key keeps the value that starts first: with the term
+  `build.acme-corp.com Falcon`, `x.build.acme-corp.com Falcon` is replaced as the name
+  `x.build.acme-corp.com`, and `Falcon` stays. A key under `sagiri/v2` replaces the whole
+  term and the part before it (`x.`) on its own; `sagiri --upgrade-scheme` moves the key.
+- **The rest of a value that starts inside a term and goes on after it.** The term is
+  replaced, the rest stays: with the term `Project Falcon`, `.acme-corp.com` in
+  `Project Falcon.acme-corp.com` stays.
 - **An address directly after `_` or a letter**, such as `HOST_192.0.2.10` or
   `ip192.0.2.10`. A single-letter option such as `-s192.0.2.10` is replaced. An IPv6
   address after a label that ends in three or more digits, such as `ens192:2001:db8::17`

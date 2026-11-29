@@ -4,10 +4,13 @@
 //! [`render`] split that into two steps, so that a caller can show the findings and
 //! choose which of them to replace.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::fmt;
 use std::ops::Range;
 
 use crate::config::Allowlist;
+use crate::key::Scheme;
 use crate::pseudo::Pseudonymizer;
 use crate::rule::{Context, Kind, MAX_DEPTH, Rule};
 
@@ -75,6 +78,31 @@ impl fmt::Debug for Rendered {
 ///
 /// When matches of several rules overlap, the match that starts first wins; of matches
 /// with the same start the longest wins, and of those the one of the earlier rule.
+///
+/// Under [`Scheme::V2`] a term ([`Kind::Term`]) that starts inside a match of another rule
+/// and ends after it wins over that match. The part of the match before the term is
+/// searched again by the same rule; what that finds is replaced as usual, and the letters
+/// and digits of the rest of the part are mimicked, unless the whole match is a value that
+/// would not have been replaced (an allowed or a reserved one). A term that lies inside a
+/// match of another rule is left to that match.
+///
+/// ```
+/// use sagiri_core::key::Scheme;
+/// use sagiri_core::rules::term::TermRule;
+/// # use sagiri_core::{engine::Engine, key::Key, pseudo::Pseudonymizer, rule::Rule, rules::default_rules};
+/// # let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);
+///
+/// let term = TermRule::new(&["build.acme-corp.com Falcon".to_string()])?;
+/// let mut rules: Vec<Box<dyn Rule>> = vec![Box::new(term)];
+/// rules.extend(default_rules());
+/// let engine = Engine::new(Pseudonymizer::new(&key), rules);
+///
+/// // The hostname `x.build.acme-corp.com` starts first, but the term wins.
+/// let out = engine.obfuscate("x.build.acme-corp.com Falcon");
+/// assert!(out.ends_with(&engine.obfuscate("build.acme-corp.com Falcon")));
+/// assert!(!out.contains("Falcon") && !out.starts_with("x."));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub struct Engine {
     pseudo: Pseudonymizer,
     rules: Vec<Box<dyn Rule>>,
@@ -223,28 +251,76 @@ impl Engine {
                 }
             }
         }
-        candidates.sort_by(|a, b| {
-            a.range
-                .start
-                .cmp(&b.range.start)
-                .then(b.range.len().cmp(&a.range.len()))
-                .then(a.rule.cmp(&b.rule))
-        });
+        candidates.sort_by_key(order);
+
+        // Under `sagiri/v2` a term that starts inside a value of another rule and ends
+        // after it wins over that value (see `Engine`).
+        let terms = if scheme >= Scheme::V2 {
+            self.resolve_terms(&candidates)
+        } else {
+            Vec::new()
+        };
 
         let ctx = Context {
             engine: self,
             depth,
         };
         let mut findings: Vec<Finding> = Vec::new();
+        // With terms to give priority to: the ranges of all accepted candidates, also those
+        // that gave no finding, and the parts of cut values whose uncovered rest is
+        // mimicked.
+        let mut covered: Vec<Range<usize>> = Vec::new();
+        let mut cuts: Vec<(Range<usize>, Kind)> = Vec::new();
+        // Values found again in the part of a cut value before the term.
+        let mut again: BinaryHeap<Reverse<(usize, Reverse<usize>, usize)>> = BinaryHeap::new();
+        let mut primary = candidates.into_iter().peekable();
         let mut accepted_end = 0usize;
-        for c in candidates {
+        loop {
+            let take_again = match (primary.peek(), again.peek()) {
+                (None, None) => break,
+                (Some(_), None) => false,
+                (None, Some(_)) => true,
+                (Some(p), Some(Reverse(a))) => *a < order(p),
+            };
+            let (c, cut_once) = if take_again {
+                let Some(Reverse((start, Reverse(len), rule))) = again.pop() else {
+                    break;
+                };
+                let range = start..start + len;
+                (Candidate { range, rule }, true)
+            } else {
+                let Some(c) = primary.next() else { break };
+                (c, false)
+            };
             // Sorted by start, so only the latest accepted range can overlap.
             if c.range.start < accepted_end {
                 continue;
             }
-            accepted_end = c.range.end;
             let rule = &self.rules[c.rule];
             let original = &text[c.range.clone()];
+            if rule.kind() != Kind::Term
+                && let Some(term_start) = crossing_term(&terms, &c.range)
+            {
+                // The term wins. A value found again in the part before it is cut no
+                // further: what such a value would cover is mimicked with the rest.
+                if !cut_once {
+                    let part = c.range.start..term_start;
+                    for r in rule.detect_for(&text[part.clone()], scheme) {
+                        let r = r.start + part.start..r.end + part.start;
+                        if r.end <= part.end && valid_range(text, &r) {
+                            again.push(Reverse((r.start, Reverse(r.len()), c.rule)));
+                        }
+                    }
+                    if self.replaces(rule.as_ref(), original, &ctx) {
+                        push_cut(&mut cuts, part, rule.kind());
+                    }
+                }
+                continue;
+            }
+            accepted_end = c.range.end;
+            if !terms.is_empty() {
+                covered.push(c.range.clone());
+            }
             if self.allow.matches(original) {
                 continue;
             }
@@ -259,8 +335,119 @@ impl Engine {
                 replacement,
             });
         }
-        findings
+        if cuts.is_empty() {
+            return findings;
+        }
+        let rest = self.mimic_rest(text, &cuts, &covered);
+        merge_by_start(findings, rest)
     }
+
+    /// The terms among `candidates` (sorted by [`order`]) as the engine resolves terms
+    /// among themselves: sorted by start, without overlaps.
+    fn resolve_terms(&self, candidates: &[Candidate]) -> Vec<Range<usize>> {
+        let mut terms: Vec<Range<usize>> = Vec::new();
+        for c in candidates {
+            if self.rules[c.rule].kind() == Kind::Term
+                && terms.last().is_none_or(|t| t.end <= c.range.start)
+            {
+                terms.push(c.range.clone());
+            }
+        }
+        terms
+    }
+
+    /// True if the engine would replace `original` as a value of `rule`.
+    fn replaces(&self, rule: &dyn Rule, original: &str, ctx: &Context<'_>) -> bool {
+        if self.allow.matches(original) {
+            return false;
+        }
+        let replacement = rule.replace(original, ctx);
+        replacement != original && !replacement.contains(['\n', '\r'])
+    }
+
+    /// Findings that mimic the parts of `cuts` that no range of `covered` covers. Both
+    /// are sorted by start and free of overlaps.
+    fn mimic_rest(
+        &self,
+        text: &str,
+        cuts: &[(Range<usize>, Kind)],
+        covered: &[Range<usize>],
+    ) -> Vec<Finding> {
+        let mut out = Vec::new();
+        let mut gap = |range: Range<usize>, kind: Kind| {
+            let original = &text[range.clone()];
+            if range.is_empty() || self.allow.matches(original) {
+                return;
+            }
+            let seed = original.to_lowercase();
+            let replacement = self.pseudo.mimic("term-cut", seed.as_bytes(), original);
+            if replacement != original {
+                out.push(Finding {
+                    span: range,
+                    kind,
+                    original: original.to_string(),
+                    replacement,
+                });
+            }
+        };
+        let mut first = 0usize;
+        for (cut, kind) in cuts {
+            while covered.get(first).is_some_and(|c| c.end <= cut.start) {
+                first += 1;
+            }
+            let mut pos = cut.start;
+            for c in covered[first..].iter().take_while(|c| c.start < cut.end) {
+                if c.start > pos {
+                    gap(pos..c.start, *kind);
+                }
+                pos = pos.max(c.end);
+            }
+            if pos < cut.end {
+                gap(pos..cut.end, *kind);
+            }
+        }
+        out
+    }
+}
+
+/// The order in which candidates are resolved: by start, then the longest, then the
+/// earlier rule.
+fn order(c: &Candidate) -> (usize, Reverse<usize>, usize) {
+    (c.range.start, Reverse(c.range.len()), c.rule)
+}
+
+/// The start of the term in `terms` (sorted, without overlaps) that starts inside
+/// `range` and ends after it, if there is one.
+fn crossing_term(terms: &[Range<usize>], range: &Range<usize>) -> Option<usize> {
+    let i = terms.partition_point(|t| t.start < range.end);
+    let t = terms[..i].last()?;
+    (t.start > range.start && t.end > range.end).then_some(t.start)
+}
+
+/// Adds `part` to `cuts`, which stay sorted by start and free of overlaps. Parts come in
+/// the order of their start.
+fn push_cut(cuts: &mut Vec<(Range<usize>, Kind)>, part: Range<usize>, kind: Kind) {
+    if let Some((last, _)) = cuts.last_mut()
+        && part.start < last.end
+    {
+        last.end = last.end.max(part.end);
+        return;
+    }
+    cuts.push((part, kind));
+}
+
+/// The findings of `a` and `b`, which do not overlap, sorted by start.
+fn merge_by_start(a: Vec<Finding>, b: Vec<Finding>) -> Vec<Finding> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let mut b = b.into_iter().peekable();
+    for f in a {
+        while let Some(g) = b.next_if(|g| g.span.start < f.span.start) {
+            out.push(g);
+        }
+        out.push(f);
+    }
+    out.extend(b);
+    out
 }
 
 fn valid_range(text: &str, r: &Range<usize>) -> bool {
@@ -376,6 +563,107 @@ mod tests {
     fn engine(rules: Vec<Box<dyn Rule>>) -> Engine {
         let key = Key::from_bytes(std::array::from_fn(|i| i as u8));
         Engine::new(Pseudonymizer::new(&key), rules)
+    }
+
+    fn engine_v2(rules: Vec<Box<dyn Rule>>) -> Engine {
+        let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);
+        Engine::new(Pseudonymizer::new(&key), rules)
+    }
+
+    /// Matches every maximal run of ASCII lowercase letters and dots; replaces it with
+    /// its upper case.
+    struct Run;
+
+    impl Rule for Run {
+        fn kind(&self) -> Kind {
+            Kind::Hostname
+        }
+        fn detect(&self, text: &str) -> Vec<Range<usize>> {
+            let mut out = Vec::new();
+            let mut start = None;
+            for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
+                match (c.is_ascii_lowercase() || c == '.', start) {
+                    (true, None) => start = Some(i),
+                    (false, Some(s)) => {
+                        out.push(s..i);
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            out
+        }
+        fn replace(&self, original: &str, _: &Context<'_>) -> String {
+            original.to_uppercase()
+        }
+    }
+
+    #[test]
+    fn crossing_term_wins_under_v2() {
+        let rules = || vec![lit(Kind::Term, "cdef", "L"), lit(Kind::Url, "abcd", "E")];
+        // Under v1 the match that starts first still wins.
+        assert_eq!(engine(rules()).obfuscate("abcdef"), "Eef");
+        let e = engine_v2(rules());
+        let rest = e.pseudo().mimic("term-cut", b"ab", "ab");
+        assert_ne!(rest, "ab");
+        assert_eq!(e.obfuscate("abcdef"), format!("{rest}L"));
+        let f = e.analyze("abcdef");
+        assert_eq!(f.len(), 2);
+        assert_eq!((f[0].span.clone(), f[0].kind), (0..2, Kind::Url));
+        assert_eq!((f[1].span.clone(), f[1].kind), (2..6, Kind::Term));
+    }
+
+    #[test]
+    fn part_before_the_term_is_searched_again() {
+        let e = engine_v2(vec![lit(Kind::Term, "c d", "T"), Box::new(Run)]);
+        // `ab.c` crosses the term; the rule finds `ab.` in the part before it.
+        assert_eq!(e.obfuscate("ab.c d e"), "AB.T E");
+        // Without the term in the way nothing changes.
+        assert_eq!(e.obfuscate("ab.c e"), "AB.C E");
+    }
+
+    #[test]
+    fn cut_value_that_would_stay_keeps_its_part() {
+        // A match whose replacement equals the original is not mimicked when cut.
+        let e = engine_v2(vec![
+            lit(Kind::Term, "cdef", "L"),
+            lit(Kind::Url, "abcd", "abcd"),
+        ]);
+        assert_eq!(e.obfuscate("abcdef"), "abL");
+        // An allowed match neither.
+        let allow = Allowlist::new(&["xabcd.com".to_string()]).unwrap();
+        let e = engine_v2(vec![
+            lit(Kind::Term, "cd.com z", "T"),
+            lit(Kind::Hostname, "xabcd.com", "H"),
+        ])
+        .with_allowlist(allow);
+        assert_eq!(e.obfuscate("xabcd.com z"), "xabT");
+    }
+
+    #[test]
+    fn contained_term_is_left_to_the_outer_match() {
+        let e = engine_v2(vec![
+            lit(Kind::Term, "bar", "I"),
+            lit(Kind::Url, "foobarbaz", "O"),
+        ]);
+        assert_eq!(e.obfuscate("xfoobarbazx"), "xOx");
+    }
+
+    #[test]
+    fn several_values_cut_by_one_term() {
+        // Two matches of different rules cross the same term; their parts overlap.
+        let e = engine_v2(vec![
+            lit(Kind::Term, "de", "T"),
+            lit(Kind::Url, "abcd", "U"),
+            lit(Kind::Email, "bcd", "M"),
+        ]);
+        let f = e.analyze("abcde");
+        let spans: Vec<_> = f.iter().map(|f| (f.span.clone(), f.kind)).collect();
+        assert_eq!(spans, [(0..3, Kind::Url), (3..5, Kind::Term)]);
+        assert_eq!(
+            f[0].replacement,
+            e.pseudo().mimic("term-cut", b"abc", "abc")
+        );
     }
 
     #[test]
@@ -605,6 +893,35 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn term_priority_changes_only_crossed_values(text in "[abx.]{0,30}") {
+            let rules = || -> Vec<Box<dyn Rule>> {
+                vec![
+                    lit(Kind::Term, "ab", "T"),
+                    lit(Kind::Url, "xa", "U"),
+                    lit(Kind::Hostname, "b.x", "H"),
+                ]
+            };
+            let v1 = engine(rules());
+            let v2 = engine_v2(rules());
+            let terms: Vec<usize> = text.match_indices("ab").map(|(i, _)| i).collect();
+            // `xa` is the only value a term can start inside of and end after.
+            let crossed = terms.iter().any(|&t| t > 0 && text[t - 1..].starts_with("xa"));
+            if !crossed {
+                prop_assert_eq!(v1.obfuscate(&text), v2.obfuscate(&text));
+            }
+            // Under v2 every term is replaced, whatever starts before it.
+            let findings = v2.analyze(&text);
+            for t in terms {
+                prop_assert!(
+                    findings.iter().any(|f| f.kind == Kind::Term && f.span == (t..t + 2)),
+                    "term at {}", t
+                );
+            }
+            let r = render(&text, &findings, |_| true);
+            prop_assert_eq!(r.text, v2.obfuscate(&text));
+        }
+
         #[test]
         fn output_without_findings_equals_input_without_matches(
             text in "(\\PC|\n|\r|a|b\u{e9}){0,60}"
