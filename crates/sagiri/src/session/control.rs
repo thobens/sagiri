@@ -36,6 +36,8 @@ const MAX_REPLY: u64 = 256;
 const UNKNOWN_COMMAND: &str = "error unknown command";
 const TOO_LONG: &str = "error request too long";
 const TIMEOUT: &str = "error timeout";
+/// The only replies a client passes on as a server reason.
+const REASONS: [&str; 3] = [UNKNOWN_COMMAND, TOO_LONG, TIMEOUT];
 
 /// The command a request line names, or `None` if it is not exactly one of the five words.
 pub fn parse(line: &str) -> Option<Command> {
@@ -72,6 +74,9 @@ pub enum BindError {
     AlreadyRunning,
     /// Something other than a socket is in the way; it is left alone.
     NotASocket(PathBuf),
+    /// The directory of the socket is not a directory of the current user that only the
+    /// user can enter. Whoever can reach the socket can end the session.
+    SharedDirectory(PathBuf),
     Io {
         action: &'static str,
         path: PathBuf,
@@ -84,6 +89,11 @@ impl fmt::Display for BindError {
         match self {
             Self::AlreadyRunning => f.write_str("a session process is already running"),
             Self::NotASocket(path) => write!(f, "{} exists and is not a socket", path.display()),
+            Self::SharedDirectory(dir) => write!(
+                f,
+                "{} must be a directory owned by the current user with mode 0700",
+                dir.display()
+            ),
             Self::Io {
                 action,
                 path,
@@ -129,16 +139,27 @@ pub struct Listener {
 impl Listener {
     /// Binds the control socket at `path`, creating its directory (mode 0700) if needed.
     /// A stale socket file from a process that is gone is replaced; a live one is refused.
+    ///
+    /// The directory must belong to the current user, and group and others must not be
+    /// able to enter it. Otherwise nothing at `path` is touched and no socket is left.
     pub fn bind(path: &Path) -> Result<Self, BindError> {
-        let missing_parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty() && !p.exists());
-        if let Some(parent) = missing_parent {
+        let parent = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        if !parent.exists() {
             DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
                 .create(parent)
                 .map_err(io_error("create directory", parent))?;
+        }
+        // The mode is checked before anything at `path` is touched, the owner once the
+        // socket file exists: the socket is a file this process has just created, and so
+        // carries the user id of the process.
+        let dir = fs::metadata(parent).map_err(io_error("inspect", parent))?;
+        if !dir.is_dir() || dir.mode() & 0o077 != 0 {
+            return Err(BindError::SharedDirectory(parent.to_path_buf()));
         }
         match fs::symlink_metadata(path) {
             Ok(meta) if meta.file_type().is_socket() => match UnixStream::connect(path) {
@@ -162,6 +183,10 @@ impl Listener {
         };
         let meta = fs::symlink_metadata(path).map_err(io_error("inspect", path))?;
         listener.id = Some(SocketId(meta.dev(), meta.ino()));
+        // Returning drops `listener`, which removes the socket; nothing has accepted on it.
+        if meta.uid() != dir.uid() {
+            return Err(BindError::SharedDirectory(parent.to_path_buf()));
+        }
         fs::set_permissions(path, Permissions::from_mode(0o600))
             .map_err(io_error("set permissions of", path))?;
         Ok(listener)
@@ -344,7 +369,7 @@ fn discard_rest(stream: &mut UnixStream) {
 pub enum RequestError {
     /// No socket file, or nothing accepts connections on it.
     NotRunning,
-    /// The server answered `error <reason>`.
+    /// The server answered `error <reason>` with one of the fixed reasons.
     Server(String),
     /// The reply was not part of the protocol.
     BadReply,
@@ -402,11 +427,13 @@ pub fn request(path: &Path, command: Command) -> Result<bool, RequestError> {
     match reply.strip_suffix('\n') {
         Some("active") => Ok(true),
         Some("inactive") => Ok(false),
-        Some(other) => match other.strip_prefix("error ") {
+        // Whatever listens at the path may not be a session process: only a fixed reason
+        // is passed on, never text it chose.
+        Some(other) if REASONS.contains(&other) => match other.strip_prefix("error ") {
             Some(reason) => Err(RequestError::Server(reason.to_string())),
             None => Err(RequestError::BadReply),
         },
-        None => Err(RequestError::BadReply),
+        _ => Err(RequestError::BadReply),
     }
 }
 
@@ -425,9 +452,13 @@ mod tests {
         ("quit", Command::Quit),
     ];
 
-    /// A socket path inside a fresh temporary directory, short enough for the limit.
+    /// A socket path inside a fresh temporary directory with mode 0700, short enough for
+    /// the limit.
     fn socket() -> (TempDir, PathBuf) {
-        let dir = TempDir::new().unwrap();
+        let dir = tempfile::Builder::new()
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let path = dir.path().join("s.sock");
         (dir, path)
     }
@@ -724,6 +755,96 @@ mod tests {
         let path = dir.path().join("rt").join("s.sock");
         let _listener = Listener::bind(&path).unwrap();
         assert_eq!(mode(&dir.path().join("rt")), 0o700);
+    }
+
+    #[test]
+    fn shared_directory_is_refused() {
+        for shared in [0o755, 0o777, 0o710, 0o701] {
+            let dir = TempDir::new().unwrap();
+            fs::set_permissions(dir.path(), Permissions::from_mode(shared)).unwrap();
+            let path = dir.path().join("s.sock");
+            let err = Listener::bind(&path).err().unwrap();
+            assert!(
+                matches!(&err, BindError::SharedDirectory(d) if d == dir.path()),
+                "{shared:o}: {err:?}"
+            );
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "{} must be a directory owned by the current user with mode 0700",
+                    dir.path().display()
+                )
+            );
+            assert!(!path.exists(), "{shared:o}");
+        }
+        // A file in place of the directory is refused the same way.
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("f");
+        fs::write(&file, "").unwrap();
+        let err = Listener::bind(&file.join("s.sock")).err().unwrap();
+        assert!(
+            matches!(&err, BindError::SharedDirectory(d) if *d == file),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn shared_directory_keeps_a_stale_socket() {
+        let (dir, path) = socket();
+        leave_stale_socket(&path);
+        fs::set_permissions(dir.path(), Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(
+            Listener::bind(&path),
+            Err(BindError::SharedDirectory(_))
+        ));
+        assert!(path.exists());
+    }
+
+    /// Answers one connection at `path` with the raw `reply`, as a process other than a
+    /// session process might.
+    fn fake_server(path: &Path, reply: &'static [u8]) -> thread::JoinHandle<()> {
+        let listener = UnixListener::bind(path).unwrap();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = [0u8; MAX_REQUEST];
+            let _ = stream.read(&mut line);
+            stream.write_all(reply).unwrap();
+        })
+    }
+
+    #[test]
+    fn unknown_server_reason_is_a_bad_reply() {
+        for reply in [
+            &b"error CANARY-7f3a\n"[..],
+            b"error \n",
+            b"error timeout now\n",
+            b"error\n",
+        ] {
+            let (_dir, path) = socket();
+            let server = fake_server(&path, reply);
+            let err = request(&path, Command::Status).unwrap_err();
+            server.join().unwrap();
+            assert!(matches!(err, RequestError::BadReply), "{err:?}");
+            assert!(!err.to_string().contains("CANARY"));
+        }
+    }
+
+    #[test]
+    fn fixed_server_reasons_are_passed_on() {
+        for (reply, reason) in [
+            (&b"error unknown command\n"[..], "unknown command"),
+            (b"error request too long\n", "request too long"),
+            (b"error timeout\n", "timeout"),
+        ] {
+            let (_dir, path) = socket();
+            let server = fake_server(&path, reply);
+            let err = request(&path, Command::Status).unwrap_err();
+            server.join().unwrap();
+            assert!(
+                matches!(&err, RequestError::Server(r) if r == reason),
+                "{err:?}"
+            );
+        }
     }
 
     #[test]

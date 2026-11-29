@@ -375,7 +375,10 @@ other commands talk to the running process and print its state afterwards, `acti
 - `quit` ends the session process and prints `inactive`.
 
 Without a running process these commands exit with status 1. `--socket <PATH>` selects
-another control socket than `$XDG_RUNTIME_DIR/sagiri/session.sock`.
+another control socket than `$XDG_RUNTIME_DIR/sagiri/session.sock`. The directory of the
+socket must belong to the user and have mode 0700, because whoever can reach the socket
+can stop the session: `sagiri-session run` creates a missing directory that way and
+refuses any other.
 
 `sagiri-session upgrade-scheme [--key-file <PATH>]` needs no running process: it moves the
 key file to the newest scheme like `sagiri --upgrade-scheme` (see [Usage](#usage)). Restart

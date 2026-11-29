@@ -1,7 +1,7 @@
 ---
 id: "0061"
 title: Refuse a control socket in a directory that others can enter
-status: todo
+status: done
 depends_on: ["0020"]
 ---
 

@@ -17,6 +17,15 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
+/// A temporary directory with mode 0700, as the control socket needs.
+fn private_dir() -> TempDir {
+    use std::os::unix::fs::PermissionsExt as _;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
 const SAMPLE: &str = "server 172.55.0.1 is down";
 const SAMPLE_IP: &str = "172.55.0.1";
 
@@ -110,7 +119,7 @@ impl Session {
     /// and waits until it answers on its socket.
     fn start(extra: &str) -> Self {
         require_x11_test();
-        let dir = TempDir::new().unwrap();
+        let dir = private_dir();
         std::fs::write(
             dir.path().join("config.toml"),
             format!("[session]\nnotify = false\n{extra}"),

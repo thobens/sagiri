@@ -93,10 +93,20 @@ mod tests {
     use sagiri_core::pseudo::Pseudonymizer;
     use sagiri_core::rules::default_rules;
     use std::array;
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt as _;
     use std::time::{Duration, Instant};
     use tempfile::TempDir;
 
     const SAMPLE: &str = "server 172.55.0.1 is down";
+
+    /// A temporary directory with mode 0700, as the control socket needs.
+    fn private_dir() -> TempDir {
+        tempfile::Builder::new()
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
+    }
 
     fn engine() -> Engine {
         let bytes: [u8; 32] = array::from_fn(|i| i as u8);
@@ -131,7 +141,7 @@ mod tests {
     /// Runs the daemon on this thread with fakes, and `commands` from a client thread.
     /// The commands must end the run, normally with `quit`.
     fn daemon(start_active: bool, clipboard: Content, commands: Vec<Command>) -> Outcome {
-        let dir = TempDir::new().unwrap();
+        let dir = private_dir();
         let socket = dir.path().join("s.sock");
         let selections = FakeSelections::default();
         selections.set(Selection::Clipboard, clipboard);
@@ -207,7 +217,7 @@ mod tests {
 
     #[test]
     fn sources_error_ends_run_early() {
-        let dir = TempDir::new().unwrap();
+        let dir = private_dir();
         let socket = dir.path().join("s.sock");
         let selections = FakeSelections::default();
         selections.set(Selection::Clipboard, Content::Text(SAMPLE.to_string()));
@@ -238,7 +248,7 @@ mod tests {
     #[test]
     fn replaced_socket_is_left_alone_on_exit() {
         for live_socket in [true, false] {
-            let dir = TempDir::new().unwrap();
+            let dir = private_dir();
             let socket = dir.path().join("s.sock");
             let session = Session::new(
                 engine(),

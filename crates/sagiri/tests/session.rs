@@ -1,8 +1,18 @@
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use assert_cmd::Command;
 use predicates::str::contains;
 use tempfile::TempDir;
+
+/// A temporary directory with mode 0700, as the control socket needs.
+fn private_dir() -> TempDir {
+    tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
 
 /// A `sagiri-session` command that never sees the real environment: key, config and
 /// runtime locations point into `home`, and no display is reachable.
@@ -21,7 +31,7 @@ fn session(home: &Path) -> Command {
 
 #[test]
 fn no_command_exits_2() {
-    let dir = TempDir::new().unwrap();
+    let dir = private_dir();
     session(dir.path())
         .assert()
         .code(2)
@@ -31,7 +41,7 @@ fn no_command_exits_2() {
 
 #[test]
 fn client_without_daemon_exits_1() {
-    let dir = TempDir::new().unwrap();
+    let dir = private_dir();
     let socket = dir.path().join("s.sock");
     session(dir.path())
         .arg("status")
@@ -48,7 +58,7 @@ fn client_without_daemon_exits_1() {
 
 #[test]
 fn missing_runtime_dir_exits_1() {
-    let dir = TempDir::new().unwrap();
+    let dir = private_dir();
     session(dir.path())
         .env_remove("XDG_RUNTIME_DIR")
         .arg("status")
@@ -78,7 +88,7 @@ fn run(home: &Path) -> Command {
 #[cfg(target_os = "linux")]
 #[test]
 fn run_without_display_exits_1() {
-    let dir = TempDir::new().unwrap();
+    let dir = private_dir();
     run(dir.path()).assert().code(1).stdout("").stderr(
         "sagiri-session: session mode is not available: no X display: DISPLAY is not set\n",
     );
@@ -90,7 +100,7 @@ fn run_without_display_exits_1() {
 #[cfg(target_os = "linux")]
 #[test]
 fn run_under_wayland_exits_1() {
-    let dir = TempDir::new().unwrap();
+    let dir = private_dir();
     run(dir.path())
         .env("WAYLAND_DISPLAY", "wayland-0")
         .env("DISPLAY", ":0")
@@ -109,7 +119,7 @@ fn run_under_wayland_exits_1() {
 #[cfg(target_os = "linux")]
 #[test]
 fn run_with_display_host_exits_1() {
-    let dir = TempDir::new().unwrap();
+    let dir = private_dir();
     let output = run(dir.path())
         .env("DISPLAY", "localhost:10.0")
         .assert()
@@ -125,10 +135,39 @@ fn run_with_display_host_exits_1() {
     assert!(!dir.path().join("s.sock").exists());
 }
 
+/// Others could connect to a socket in a directory they can enter, and end the session.
+/// The check comes before the display: without one, a bound socket would end in the
+/// display error instead.
+#[test]
+fn run_into_shared_directory_exits_1() {
+    let dir = private_dir();
+    let home = dir.path();
+    let shared = home.join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(home.join("config.toml"), "").unwrap();
+    session(home)
+        .arg("run")
+        .arg("--socket")
+        .arg(shared.join("s.sock"))
+        .arg("--key-file")
+        .arg(home.join("key"))
+        .arg("--config")
+        .arg(home.join("config.toml"))
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(format!(
+            "sagiri-session: {} must be a directory owned by the current user with mode 0700\n",
+            shared.display()
+        ));
+    assert!(!shared.join("s.sock").exists());
+}
+
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn run_is_unsupported() {
-    let dir = TempDir::new().unwrap();
+    let dir = private_dir();
     run(dir.path())
         .env("DISPLAY", ":0")
         .assert()
@@ -149,7 +188,7 @@ fn run_with_config(home: &Path, content: &str) -> Command {
 
 #[test]
 fn invalid_hotkey_exits_1() {
-    let dir = TempDir::new().unwrap();
+    let dir = private_dir();
     run_with_config(dir.path(), "[session]\nhotkey = \"o\"\n")
         .assert()
         .code(1)
@@ -160,7 +199,7 @@ fn invalid_hotkey_exits_1() {
 
 #[test]
 fn valid_hotkey_reaches_backend_check() {
-    let dir = TempDir::new().unwrap();
+    let dir = private_dir();
     let reason = if cfg!(target_os = "linux") {
         "no X display: DISPLAY is not set"
     } else {

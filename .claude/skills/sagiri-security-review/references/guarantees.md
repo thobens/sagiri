@@ -179,7 +179,10 @@ root-owned and sticky), and closing it needs a display given to arboard without 
 the environment. The only child processes
 are `sagiri-cli --hold <selection>` (text through a pipe) and `notify-send` with fixed
 arguments. The control socket carries one of five command words, and the answer is
-`active`, `inactive` or `error` with a fixed reason.
+`active`, `inactive` or `error` with a fixed reason. The socket is bound only in a
+directory that belongs to the user and that group and others cannot enter (a missing one
+is created with mode 0700); the directories above it are not checked. The client prints
+a reason only if it is one of the fixed ones, and reports any other reply as invalid.
 
 Adversaries: A5, A7.
 
