@@ -58,7 +58,7 @@ mod tests {
     #[test]
     fn broken_pipe_is_ok() {
         let out = Failing(io::ErrorKind::BrokenPipe);
-        assert!(run(&engine(), &b"a 172.55.0.1 b\n"[..], out).is_ok());
+        assert!(run(&engine(), &b"a 198.51.100.7 b\n"[..], out).is_ok());
     }
 
     #[test]

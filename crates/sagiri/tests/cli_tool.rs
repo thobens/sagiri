@@ -30,7 +30,7 @@ fn cli_matches_filter_mode() {
     let dir = TempDir::new().unwrap();
     let key = dir.path().join("key");
     for input in [
-        &b"server 172.55.0.1 is down\n"[..],
+        &b"server 198.51.100.7 is down\n"[..],
         b"mail alice@git.example.com from 2001:db8::7\r\nline two",
         b"no findings here",
         b"",
@@ -47,13 +47,19 @@ fn cli_matches_filter_mode() {
 fn trim_newline_flag() {
     let dir = TempDir::new().unwrap();
     let key = dir.path().join("key");
-    let full = stdout_of("sagiri-cli", dir.path(), &key, &[], b"host 172.55.0.1\n\n");
+    let full = stdout_of(
+        "sagiri-cli",
+        dir.path(),
+        &key,
+        &[],
+        b"host 198.51.100.7\n\n",
+    );
     let trimmed = stdout_of(
         "sagiri-cli",
         dir.path(),
         &key,
         &["-n"],
-        b"host 172.55.0.1\n\n",
+        b"host 198.51.100.7\n\n",
     );
     assert!(full.ends_with(b"\n\n"));
     assert_eq!(trimmed, &full[..full.len() - 1]);
@@ -106,7 +112,7 @@ fn invalid_utf8_exits_1() {
 fn failure(bin: &str, home: &Path, args: &[&std::ffi::OsStr]) -> String {
     let out = command(bin, home)
         .args(args)
-        .write_stdin("server 172.55.0.1 is down\n")
+        .write_stdin("server 198.51.100.7 is down\n")
         .assert()
         .code(1)
         .get_output()
@@ -142,7 +148,7 @@ fn key_and_config_errors_exit_1_as_in_sagiri() {
         let filter = failure("sagiri", dir.path(), &args);
         let message = cli.strip_prefix("sagiri-cli: ").expect("prefix");
         assert_eq!(Some(message), filter.strip_prefix("sagiri: "), "{cli}");
-        assert!(!cli.contains("172.55.0.1"), "{cli}");
+        assert!(!cli.contains("198.51.100.7"), "{cli}");
     }
 }
 
@@ -174,7 +180,7 @@ fn clipboard_without_display_exits_1() {
         .arg("--key-file")
         .arg(dir.path().join("key"))
         .args(["--in", "clipboard"])
-        .write_stdin("server 172.55.0.1 is down\n")
+        .write_stdin("server 198.51.100.7 is down\n")
         .assert()
         .code(1)
         .get_output()
@@ -206,7 +212,7 @@ fn invalid_out_value_exits_2() {
     let dir = TempDir::new().unwrap();
     let out = sagiri_cli(dir.path())
         .args(["--out", "printer"])
-        .write_stdin("server 172.55.0.1 is down\n")
+        .write_stdin("server 198.51.100.7 is down\n")
         .assert()
         .code(2)
         .get_output()
@@ -214,7 +220,7 @@ fn invalid_out_value_exits_2() {
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.contains("--out"), "{stderr}");
-    assert!(!stderr.contains("172.55.0.1"), "{stderr}");
+    assert!(!stderr.contains("198.51.100.7"), "{stderr}");
     assert!(!dir.path().join("data/sagiri/key").exists());
 }
 
@@ -252,7 +258,7 @@ fn out_clipboard_without_display_exits_1() {
             .arg("--key-file")
             .arg(dir.path().join("key"))
             .args(["--out", sink])
-            .write_stdin("server 172.55.0.1 is down\n")
+            .write_stdin("server 198.51.100.7 is down\n")
             .assert()
             .code(1)
             .get_output()

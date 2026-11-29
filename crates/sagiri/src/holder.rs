@@ -188,16 +188,16 @@ mod tests {
         for selection in [Selection::Clipboard, Selection::Primary] {
             let (mut hold, log) = fake(false);
             serve(
-                &b"host 172.55.0.1"[..],
+                &b"host 198.51.100.7"[..],
                 AckLog(log.clone()),
                 &mut hold,
                 selection,
             )
             .unwrap();
             let expected = vec![
-                format!(r#"take {selection:?} "host 172.55.0.1""#),
+                format!(r#"take {selection:?} "host 198.51.100.7""#),
                 r#"ack "ok\n""#.to_string(),
-                format!(r#"serve {selection:?} "host 172.55.0.1""#),
+                format!(r#"serve {selection:?} "host 198.51.100.7""#),
             ];
             assert_eq!(*log.borrow(), expected);
         }
@@ -208,7 +208,7 @@ mod tests {
         let (mut hold, log) = fake(true);
         let mut ack = Vec::new();
         let r = serve(
-            &b"host 172.55.0.1"[..],
+            &b"host 198.51.100.7"[..],
             &mut ack,
             &mut hold,
             Selection::Clipboard,
@@ -217,7 +217,7 @@ mod tests {
         assert!(ack.is_empty());
         assert_eq!(
             *log.borrow(),
-            vec![r#"take Clipboard "host 172.55.0.1""#.to_string()]
+            vec![r#"take Clipboard "host 198.51.100.7""#.to_string()]
         );
     }
 
@@ -247,12 +247,12 @@ mod tests {
 
     #[test]
     fn spawn_succeeds_on_ack() {
-        spawn_with(sh("cat >/dev/null; echo ok"), "host 172.55.0.1\n").unwrap();
+        spawn_with(sh("cat >/dev/null; echo ok"), "host 198.51.100.7\n").unwrap();
     }
 
     #[test]
     fn spawn_fails_when_child_exits_without_ack() {
-        let err = spawn_with(sh("cat >/dev/null"), "host 172.55.0.1\n").unwrap_err();
+        let err = spawn_with(sh("cat >/dev/null"), "host 198.51.100.7\n").unwrap_err();
         assert_eq!(format!("{err:#}"), NOT_SET);
         let err = spawn_with(sh("cat >/dev/null; echo nope"), "x").unwrap_err();
         assert_eq!(format!("{err:#}"), NOT_SET);
@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn spawn_does_not_wait_for_the_child() {
         let start = Instant::now();
-        spawn_with(sh("cat >/dev/null; echo ok; sleep 5"), "host 172.55.0.1").unwrap();
+        spawn_with(sh("cat >/dev/null; echo ok; sleep 5"), "host 198.51.100.7").unwrap();
         assert!(
             start.elapsed() < Duration::from_secs(1),
             "{:?}",

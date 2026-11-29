@@ -197,7 +197,7 @@ mod tests {
         format!("{:#}", r.unwrap_err())
     }
 
-    const TEXT: &str = "server 172.55.0.1 is down";
+    const TEXT: &str = "server 198.51.100.7 is down";
 
     #[test]
     fn flag_wins_over_terminal_check() {
@@ -229,7 +229,7 @@ mod tests {
         r.unwrap();
         let out = String::from_utf8(out).unwrap();
         assert_eq!(out, engine().obfuscate(TEXT));
-        assert!(!out.contains("172.55.0.1"), "{out}");
+        assert!(!out.contains("198.51.100.7"), "{out}");
     }
 
     #[test]
@@ -244,7 +244,7 @@ mod tests {
         r.unwrap();
         let out = String::from_utf8(out).unwrap();
         assert_eq!(out, engine().obfuscate(TEXT));
-        assert!(!out.contains("172.55.0.1"), "{out}");
+        assert!(!out.contains("198.51.100.7"), "{out}");
         assert_eq!(fake.reads(Selection::Clipboard), 0);
     }
 
@@ -320,13 +320,13 @@ mod tests {
         let fake = FakeSelections::default();
         fake.set(
             Selection::Clipboard,
-            Content::Text("SECRET 172.55.0.1".into()),
+            Content::Text("SECRET 198.51.100.7".into()),
         );
         fake.fail_read(Selection::Clipboard, true);
         let (r, out) = run_with(Source::Clipboard, false, b"", &fake);
         let msg = error_message(r);
         assert!(!msg.contains("SECRET"), "{msg}");
-        assert!(!msg.contains("172.55.0.1"), "{msg}");
+        assert!(!msg.contains("198.51.100.7"), "{msg}");
         assert!(out.is_empty());
     }
 
@@ -457,7 +457,7 @@ mod tests {
             let (r, out, _) = run_to(Source::Stdin, sink, false, TEXT.as_bytes(), &fake);
             let msg = error_message(r);
             assert!(msg.starts_with(prefix), "{msg}");
-            assert!(!msg.contains("172.55.0.1"), "{msg}");
+            assert!(!msg.contains("198.51.100.7"), "{msg}");
             assert!(out.is_empty());
         }
     }

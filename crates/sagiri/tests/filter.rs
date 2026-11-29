@@ -30,20 +30,28 @@ fn between<'a>(out: &'a str, prefix: &str, suffix: &str) -> &'a str {
 fn reference_example_is_consistent_across_runs() {
     let dir = TempDir::new().unwrap();
     let key = dir.path().join("key");
-    let a = String::from_utf8(run(dir.path(), &key, b"server 172.55.0.1 is down")).unwrap();
-    let b = String::from_utf8(run(dir.path(), &key, b"ping 172.55.0.1 failed")).unwrap();
+    let a = String::from_utf8(run(dir.path(), &key, b"server 198.51.100.7 is down")).unwrap();
+    let b = String::from_utf8(run(dir.path(), &key, b"ping 198.51.100.7 failed")).unwrap();
     let ra = between(&a, "server ", " is down");
     let rb = between(&b, "ping ", " failed");
     assert_eq!(ra, rb);
-    assert_ne!(ra, "172.55.0.1");
+    assert_ne!(ra, "198.51.100.7");
     assert!(ra.parse::<std::net::Ipv4Addr>().is_ok());
 }
 
 #[test]
 fn different_keys_give_different_replacements() {
     let dir = TempDir::new().unwrap();
-    let a = run(dir.path(), &dir.path().join("k1"), b"host 172.55.0.1 up\n");
-    let b = run(dir.path(), &dir.path().join("k2"), b"host 172.55.0.1 up\n");
+    let a = run(
+        dir.path(),
+        &dir.path().join("k1"),
+        b"host 198.51.100.7 up\n",
+    );
+    let b = run(
+        dir.path(),
+        &dir.path().join("k2"),
+        b"host 198.51.100.7 up\n",
+    );
     assert_ne!(a, b);
 }
 
@@ -73,7 +81,7 @@ fn key_is_created_under_xdg_data_home() {
     let data = dir.path().join("xdg-data");
     sagiri(dir.path())
         .env("XDG_DATA_HOME", &data)
-        .write_stdin("a 172.55.0.1 b\n")
+        .write_stdin("a 198.51.100.7 b\n")
         .assert()
         .success();
     let key = data.join("sagiri/key");
@@ -87,7 +95,7 @@ fn env_key_file_is_used() {
     let key = dir.path().join("from-env");
     sagiri(dir.path())
         .env("SAGIRI_KEY_FILE", &key)
-        .write_stdin("a 172.55.0.1 b\n")
+        .write_stdin("a 198.51.100.7 b\n")
         .assert()
         .success();
     assert!(key.exists());
@@ -103,7 +111,7 @@ fn flag_wins_over_env() {
         .env("SAGIRI_KEY_FILE", &env_key)
         .arg("--key-file")
         .arg(&flag_key)
-        .write_stdin("a 172.55.0.1 b\n")
+        .write_stdin("a 198.51.100.7 b\n")
         .assert()
         .success();
     assert!(flag_key.exists());
@@ -136,7 +144,7 @@ fn insecure_key_file_is_rejected() {
     let out = sagiri(dir.path())
         .arg("--key-file")
         .arg(&key)
-        .write_stdin("a 172.55.0.1 b\n")
+        .write_stdin("a 198.51.100.7 b\n")
         .assert()
         .code(1)
         .get_output()

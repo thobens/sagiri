@@ -288,7 +288,6 @@ list when its ticket is merged.
 | Decision | Where this file states it | Ticket |
 |---|---|---|
 | An IP address inside a hostname (`192.0.2.10.nip.io`, `ip-192-0-2-10.eu.compute.internal`, `10.2.0.192.in-addr.arpa`) gets the replacement of the bare address. Today it is replaced as hostname labels: the number of digits of each part survives, and the result is not linked to the bare address | Leakage budget, row Hostname | 0070 (changes replacements: needs the scheme label of 0071) |
-| The reference example of the tests and documents is an address of a documentation range. Today it is `172.55.0.1`, a public address | "Tests, examples and the repository" in `channels.md` | 0066 |
 
 ## Open points
 

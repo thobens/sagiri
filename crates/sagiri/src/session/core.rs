@@ -298,7 +298,7 @@ mod tests {
     use std::array;
     use std::sync::mpsc;
 
-    const SAMPLE: &str = "server 172.55.0.1 is down";
+    const SAMPLE: &str = "server 198.51.100.7 is down";
 
     fn engine() -> Engine {
         let bytes: [u8; 32] = array::from_fn(|i| i as u8);

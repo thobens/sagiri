@@ -621,10 +621,10 @@ pub(super) mod tests {
     #[test]
     fn paste_obfuscates() {
         let (mut app, _) = app();
-        let text = "server 172.55.0.1 is down";
+        let text = "server 198.51.100.7 is down";
         paste(&mut app, text);
         assert_eq!(app.output(), test_engine().obfuscate(text));
-        assert!(!app.output().contains("172.55.0.1"));
+        assert!(!app.output().contains("198.51.100.7"));
         assert_eq!(app.original(), text);
         assert_eq!(app.finding_count(), 1);
     }
@@ -632,7 +632,7 @@ pub(super) mod tests {
     #[test]
     fn paste_replaces_previous_text() {
         let (mut app, _) = app();
-        paste(&mut app, "first 172.55.0.1\nsecond line");
+        paste(&mut app, "first 198.51.100.7\nsecond line");
         app.update(Action::ScrollDown);
         paste(&mut app, "other");
         assert_eq!(app.original(), "other");
@@ -645,10 +645,10 @@ pub(super) mod tests {
     #[test]
     fn same_value_in_two_pastes_gets_same_replacement() {
         let (mut app, _) = app();
-        paste(&mut app, "a 172.55.0.1 b");
+        paste(&mut app, "a 198.51.100.7 b");
         let first = app.output().to_string();
         paste(&mut app, "x");
-        paste(&mut app, "a 172.55.0.1 b");
+        paste(&mut app, "a 198.51.100.7 b");
         assert_eq!(app.output(), first);
     }
 
@@ -664,7 +664,7 @@ pub(super) mod tests {
     #[test]
     fn copy_sets_clipboard_to_output() {
         let (mut app, clip) = app();
-        paste(&mut app, "server 172.55.0.1 is down\n");
+        paste(&mut app, "server 198.51.100.7 is down\n");
         app.update(Action::Copy);
         assert_eq!(clip.content(), app.output());
         let n = app.output().chars().count();
@@ -676,11 +676,11 @@ pub(super) mod tests {
 
     #[test]
     fn ctrl_v_reads_clipboard() {
-        let clip = FakeClipboard::with_content("host 172.55.0.1\r\nx");
+        let clip = FakeClipboard::with_content("host 198.51.100.7\r\nx");
         let mut app = App::new(test_engine(), Box::new(clip));
         app.update(action_for(&ctrl('v')).unwrap());
-        assert_eq!(app.original(), "host 172.55.0.1\nx");
-        assert!(!app.output().contains("172.55.0.1"));
+        assert_eq!(app.original(), "host 198.51.100.7\nx");
+        assert!(!app.output().contains("198.51.100.7"));
     }
 
     #[test]
@@ -691,12 +691,12 @@ pub(super) mod tests {
         assert!(app.message().unwrap().contains("Cannot read"));
         assert!(!app.should_quit());
 
-        paste(&mut app, "172.55.0.1");
+        paste(&mut app, "198.51.100.7");
         clip.fail_set(true);
         app.update(Action::Copy);
         assert!(app.message().unwrap().contains("Cannot write"));
         assert!(!app.should_quit());
-        assert_eq!(app.original(), "172.55.0.1");
+        assert_eq!(app.original(), "198.51.100.7");
     }
 
     #[test]
@@ -829,8 +829,8 @@ pub(super) mod tests {
         assert!(app.should_quit());
     }
 
-    const A: &str = "172.55.0.1";
-    const B: &str = "198.51.100.7";
+    const A: &str = "198.51.100.7";
+    const B: &str = "192.0.2.44";
 
     fn focus_findings(app: &mut App) {
         app.update(Action::FocusNext);

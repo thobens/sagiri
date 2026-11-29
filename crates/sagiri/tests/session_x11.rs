@@ -26,8 +26,8 @@ fn private_dir() -> TempDir {
         .unwrap()
 }
 
-const SAMPLE: &str = "server 172.55.0.1 is down";
-const SAMPLE_IP: &str = "172.55.0.1";
+const SAMPLE: &str = "server 198.51.100.7 is down";
+const SAMPLE_IP: &str = "198.51.100.7";
 
 /// Longest wait for something that should happen.
 const DEADLINE: Duration = Duration::from_secs(5);

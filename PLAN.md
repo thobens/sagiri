@@ -65,13 +65,13 @@ shared section of `tickets/README.md`.
 | 0002 | Keyed pseudonymization primitives + key file | 0001 | `paths` module implementing the XDG Base Directory rules once for the whole project (`config_dir()`, `data_dir()`; see below). `Key` (32 bytes, zeroized, redacted Debug), `load_or_create` (0600; lookup order: `--key-file` > `SAGIRI_KEY_FILE` > `$XDG_DATA_HOME/sagiri/key`). `Pseudonymizer`: `stream(domain, input)` = HMAC-SHA256 counter-mode byte stream with unbiased `below(n)`/`pick`; `permute(domain, bits, v)` = keyed Feistel bijection, plus cycle-walking over a subset; `mimic(domain, seed, shape)` = same-shape pseudo-text. Golden vectors with a fixed test key. |
 | 0003 | Detection & replacement engine | 0002 | `Kind` enum (all MVP kinds up front), `Rule` trait (`detect` → byte ranges, `replace(original, &Context)`), `Engine::analyze` → `Vec<Finding>`, `Engine::render(text, findings, filter)` → output text + output spans. Deterministic overlap resolution (earliest start, then longest, then rule order). Findings never span a newline. |
 | 0004 | IP address rule (IPv4 + IPv6) | 0003 | Validated detection; category preserved (10/8, 172.16/12, 192.168/16, link-local, CGNAT, public); collision-free within a category via `permute`; loopback, unspecified, broadcast, netmasks, multicast left alone. |
-| 0005 | Filter mode: stdin → stdout | 0004 | If stdin is not a terminal, obfuscate stdin to stdout. `--key-file`. Shared `build_engine()`. `assert_cmd` end-to-end tests, including the reference example: two separate runs map `172.55.0.1` to the same value. |
+| 0005 | Filter mode: stdin → stdout | 0004 | If stdin is not a terminal, obfuscate stdin to stdout. `--key-file`. Shared `build_engine()`. `assert_cmd` end-to-end tests, including the reference example: two separate runs map `198.51.100.7` to the same value. |
 | 0006 | Hostname & URL rules | 0003, 0004 | Label-wise hostname mapping (public suffix kept, parents shared: `git.acme.com` and `www.acme.com` share the `acme.com` pseudonym). URL: scheme/port/path kept; host, userinfo and query values replaced; host mapping identical to bare hostnames and to 0004 for IP hosts. False-positive table (`main.rs`, `foo.bar()`, …). |
 | 0007 | Email address rule | 0006 | Local part pseudonymized (separators and length kept), domain through the hostname mapping, so emails, URLs and bare hosts stay consistent. |
 | 0008 | Payment card & IBAN rules | 0003 | Cards: 13–19 digits, Luhn + brand prefix check; replacement keeps brand prefix, length, grouping and is Luhn-valid. IBAN: mod-97 + country length; replacement keeps country, grouping, character classes and has valid check digits. |
 | 0009 | Phone number rule | 0003 | International `+CC…` form only, country code validated; replacement keeps `+CC`, digit count and formatting. |
 | 0010 | TUI: paste → obfuscate → copy | 0005 | ratatui + crossterm + arboard. Original / Obfuscated panes, synchronized scroll, status line. Bracketed paste (CR → LF normalization) and Ctrl+V; `y`/Enter copies the result. Pure `App` state + `Clipboard` trait so it is testable with `TestBackend`; terminal restored on panic. |
-| 0011 | TUI: findings review | 0010 | Per-kind highlighting in both panes; findings list (`IPv4 172.55.0.1 → 126.143.4.12 ×3`); toggle a single finding or a whole kind off; decisions remembered for the session only (never on disk). |
+| 0011 | TUI: findings review | 0010 | Per-kind highlighting in both panes; findings list (`IPv4 198.51.100.7 → 126.143.4.12 ×3`); toggle a single finding or a whole kind off; decisions remembered for the session only (never on disk). |
 | 0012 | Config file | 0005, 0007 | TOML at the XDG config path: `$XDG_CONFIG_HOME/sagiri/config.toml`, falling back to `~/.config/sagiri/config.toml` (lookup order: `--config` > `SAGIRI_CONFIG` > XDG path; a missing file means defaults). Enable/disable rules, allowlist (exact, `*.domain`, CIDR), custom literal terms (`Kind::Term`) replaced by same-shape pseudo-words. Unknown keys are errors. Used by filter mode and TUI. |
 | 0013 | CI workflow | 0001 | GitHub Actions running `scripts/check.sh` on push and PR. |
 
@@ -119,8 +119,8 @@ release packaging.
   what makes end-to-end tests possible; CI assumes GitHub (no remote is configured yet).
 - Key lives in the XDG data dir (`$XDG_DATA_HOME/sagiri/key`), not next to the config in
   `$XDG_CONFIG_HOME`, so it is not swept into a dotfiles repo along with `config.toml`.
-- IPs keep their category (private stays private). The reference example `172.55.0.1` is
-  public, so it still maps to a random public address.
+- IPs keep their category (private stays private). The reference example `198.51.100.7` lies
+  in a documentation range, which counts as public, so it maps to a random public address.
 - URL paths are kept as-is; only host, credentials and query values are replaced.
 - Hostnames keep their public suffix (`.com`, `.co.uk`).
 - Phone numbers: only the international `+…` form in the MVP.

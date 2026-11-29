@@ -407,7 +407,7 @@ fn draw_panel(app: &App, frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// `[x] IPv4       172.55.0.1 → 126.143.4.12   ×3`, shortened to `width` columns.
+/// `[x] IPv4       198.51.100.7 → 126.143.4.12   ×3`, shortened to `width` columns.
 fn entry_line(e: &Entry, width: usize, selected: bool) -> Line<'static> {
     let count = format!("  ×{}", e.count);
     let label = format!("{:<8} ", e.kind.label());
@@ -539,11 +539,11 @@ mod tests {
 
     #[test]
     fn paste_is_shown_in_both_panes_with_status() {
-        let app = pasted("server 172.55.0.1 is down");
+        let app = pasted("server 198.51.100.7 is down");
         let replacement = app.output().to_string();
         assert_ne!(replacement, app.original());
         let buf = render(&app, 120, 30);
-        let (ox, _) = find(&buf, "server 172.55.0.1 is down").unwrap();
+        let (ox, _) = find(&buf, "server 198.51.100.7 is down").unwrap();
         let (bx, by) = find(&buf, &replacement).unwrap();
         assert!(ox < 60 && bx >= 60);
         assert_eq!(by, 1);
@@ -553,7 +553,7 @@ mod tests {
 
     #[test]
     fn status_line_shows_message() {
-        let mut app = pasted("a 172.55.0.1");
+        let mut app = pasted("a 198.51.100.7");
         app.update(Action::Copy);
         // The real clipboard is never touched: the fake in `app()` takes the text.
         let buf = render(&app, 120, 30);
@@ -673,18 +673,18 @@ mod tests {
 
     #[test]
     fn scrolling_shows_same_lines_in_both_panes() {
-        let mut app = pasted("one 172.55.0.1\ntwo 172.55.0.2\nthree 172.55.0.3");
+        let mut app = pasted("one 198.51.100.7\ntwo 198.51.100.8\nthree 198.51.100.9");
         app.update(Action::ScrollDown);
         app.update(Action::ScrollDown);
         let buf = render(&app, 120, 30);
-        assert!(find(&buf, "three 172.55.0.3").is_some());
+        assert!(find(&buf, "three 198.51.100.9").is_some());
         assert!(find(&buf, "one ").is_none());
         assert!(find(&buf, "two ").is_none());
     }
 
     #[test]
     fn large_paste_draws_only_visible_lines() {
-        let line = "host 172.55.0.1 says hello to the world and more text\n";
+        let line = "host 198.51.100.7 says hello to the world and more text\n";
         let text = line.repeat(1_048_576 / line.len());
         let mut app = pasted(&text);
         for _ in 0..5 {
@@ -722,14 +722,14 @@ mod tests {
 
     #[test]
     fn findings_are_highlighted_in_both_panes() {
-        let app = pasted("server 172.55.0.1 is down");
+        let app = pasted("server 198.51.100.7 is down");
         let replacement = app.entries()[0].replacement.clone();
         let buf = render(&app, 120, 30);
-        let pos = find_from(&buf, "172.55.0.1", 0).unwrap();
+        let pos = find_from(&buf, "198.51.100.7", 0).unwrap();
         let on = |s: Style| {
             s.fg == Some(kind_color(Kind::Ipv4)) && s.add_modifier.contains(Modifier::BOLD)
         };
-        assert_cells(&buf, pos, "172.55.0.1".len(), on);
+        assert_cells(&buf, pos, "198.51.100.7".len(), on);
         let pos = find_from(&buf, &replacement, 60).unwrap();
         assert_cells(&buf, pos, replacement.len(), on);
         // Text around the finding is plain.
@@ -743,7 +743,7 @@ mod tests {
 
     #[test]
     fn switched_off_findings_are_dim_and_underlined() {
-        let mut app = pasted("server 172.55.0.1 is down");
+        let mut app = pasted("server 198.51.100.7 is down");
         focus_findings(&mut app);
         app.update(Action::ToggleEntry);
         let buf = render(&app, 120, 30);
@@ -753,14 +753,14 @@ mod tests {
                 && !s.add_modifier.contains(Modifier::BOLD)
         };
         for min_x in [0, 60] {
-            let pos = find_from(&buf, "172.55.0.1", min_x).unwrap();
-            assert_cells(&buf, pos, "172.55.0.1".len(), off);
+            let pos = find_from(&buf, "198.51.100.7", min_x).unwrap();
+            assert_cells(&buf, pos, "198.51.100.7".len(), off);
         }
     }
 
     #[test]
     fn findings_panel_shows_entries() {
-        let mut app = pasted("a 172.55.0.1 b 198.51.100.7 c 172.55.0.1");
+        let mut app = pasted("a 198.51.100.7 b 203.0.113.9 c 198.51.100.7");
         focus_findings(&mut app);
         app.update(Action::ScrollDown);
         app.update(Action::ToggleEntry);
@@ -772,12 +772,12 @@ mod tests {
         assert_eq!(y2, y1 + 1);
         let r1 = row(&buf, y1);
         assert!(
-            r1.contains(&format!("172.55.0.1 → {}", e[0].replacement)),
+            r1.contains(&format!("198.51.100.7 → {}", e[0].replacement)),
             "{r1}"
         );
         assert!(r1.contains("×2"), "{r1}");
         let r2 = row(&buf, y2);
-        assert!(r2.contains(&format!("198.51.100.7 → {}", e[1].replacement)));
+        assert!(r2.contains(&format!("203.0.113.9 → {}", e[1].replacement)));
         assert!(r2.contains("×1"));
         let (x, _) = find(&buf, "IPv4").unwrap();
         assert_eq!(style_at(&buf, x, y1).fg, Some(kind_color(Kind::Ipv4)));
@@ -808,7 +808,7 @@ mod tests {
 
     #[test]
     fn long_values_are_shortened_in_the_row() {
-        let mut app = pasted("a 172.55.0.1 b");
+        let mut app = pasted("a 198.51.100.7 b");
         focus_findings(&mut app);
         let buf = render(&app, 40, 30);
         let (_, y) = find(&buf, "[x] IPv4").unwrap();
@@ -842,7 +842,7 @@ mod tests {
 
     #[test]
     fn focused_area_has_highlighted_border() {
-        let mut app = pasted("a 172.55.0.1 b");
+        let mut app = pasted("a 198.51.100.7 b");
         let text_focus = render(&app, 120, 30);
         assert_eq!(text_focus[(0, 0)].symbol(), "┏");
         let (_, ty) = find(&text_focus, "Findings").unwrap();
@@ -855,7 +855,7 @@ mod tests {
 
     #[test]
     fn findings_keys_are_hinted_at_common_widths() {
-        let app = pasted("a 172.55.0.1 b");
+        let app = pasted("a 198.51.100.7 b");
         for w in [80, 100, 120] {
             let buf = render(&app, w, 30);
             let status = row(&buf, 29);

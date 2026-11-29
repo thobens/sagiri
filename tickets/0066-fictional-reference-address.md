@@ -1,7 +1,7 @@
 ---
 id: "0066"
 title: Use a documentation address as the reference example
-status: todo
+status: done
 depends_on: ["0004"]
 ---
 

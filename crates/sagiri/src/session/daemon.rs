@@ -98,7 +98,7 @@ mod tests {
     use std::time::{Duration, Instant};
     use tempfile::TempDir;
 
-    const SAMPLE: &str = "server 172.55.0.1 is down";
+    const SAMPLE: &str = "server 198.51.100.7 is down";
 
     /// A temporary directory with mode 0700, as the control socket needs.
     fn private_dir() -> TempDir {
