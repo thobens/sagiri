@@ -1,7 +1,7 @@
 ---
 id: "0051"
 title: Let a person merge updates of the public suffix list
-status: todo
+status: done
 depends_on: ["0036"]
 ---
 

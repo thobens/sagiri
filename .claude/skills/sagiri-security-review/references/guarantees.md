@@ -240,7 +240,7 @@ them in plain words:
 | In the TUI the original is visible on screen | by design: it is the review screen |
 | Pasted text in memory is not zeroized, and may reach swap or a core dump | not documented; hardening only (out-of-scope adversary) |
 | Kinds on the backlog are not replaced: MAC addresses, secrets and tokens, national phone formats, national identifiers, person names, UUIDs | `README.md` (What is replaced, and what is not) and `tickets/README.md` (Backlog) |
-| A hostname under a suffix whose status in the public suffix list changed may get a different replacement after an update | this file (G8). `README.md` says the opposite until ticket 0051 |
+| A hostname under a suffix whose status in the public suffix list changed may get a different replacement after an update | `README.md` (What is replaced, and what is not: What each kind keeps; Dependency updates) and this file (G8) |
 
 Before relying on a row, open the document it names and check that the sentence is still
 there and still true.
@@ -255,7 +255,6 @@ list when its ticket is merged.
 | Decision | Where this file states it | Ticket |
 |---|---|---|
 | An IP address inside a hostname (`192.0.2.10.nip.io`, `ip-192-0-2-10.eu.compute.internal`, `10.2.0.192.in-addr.arpa`) gets the replacement of the bare address. Today it is replaced as hostname labels: the number of digits of each part survives, and the result is not linked to the bare address | Leakage budget, row Hostname | 0070 (changes replacements: needs the scheme label of 0071) |
-| Sagiri follows the public suffix list; a person merges its updates. Today Renovate merges them automatically | G8 | 0051 |
 | The reference example of the tests and documents is an address of a documentation range. Today it is `172.55.0.1`, a public address | "Tests, examples and the repository" in `channels.md` | 0066 |
 
 ## Open points

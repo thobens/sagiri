@@ -135,7 +135,8 @@ Deleting the key file changes all replacements. Keep it private.
 
 The key file also records the scheme of the key: the version of the derivation that turns
 the key into replacements. Under one scheme the same key gives the same replacements in
-every version of Sagiri; under two schemes it gives unrelated ones. A key created by this
+every version of Sagiri, apart from changes of the public suffix list (see "What each kind
+keeps"); under two schemes it gives unrelated ones. A key created by this
 version uses `sagiri/v2`, which the file records in a second line `scheme sagiri/v2`. A key
 file without that line was created by Sagiri 0.1 and uses `sagiri/v1`: it keeps all its
 replacements, and Sagiri never moves it on its own. Fixes of the rules that change
@@ -223,6 +224,11 @@ parts that stay visible are the same.
 
 IP addresses are written in canonical form, so their original spelling (leading zeros, a
 shortened IPv6 form) is not kept.
+
+Which suffixes count as public comes from the public suffix list that Sagiri is built with.
+After an update of Sagiri, a hostname under a suffix whose status in that list changed can
+get a different replacement, and a bare name under it can be detected where it was not
+before, or no longer.
 
 ### What the output always shows
 
@@ -720,10 +726,16 @@ it that names the crate.
   version, also gets its pull request at once and is merged by a person.
 
 The checks include `scripts/check.sh`, and with it the golden vector tests, and the audit
-for pull requests that change `Cargo.lock`. The golden vector tests are what keeps an
-automatic update from changing replacements: an update that changes any output fails
-them. A pull request with a failing check is not merged automatically and stays open for a
-person. Such a pull request is never fixed by changing a golden vector.
+for pull requests that change `Cargo.lock`. The golden vector tests catch an update that
+changes a derivation: such an update changes their output and fails them. They do not
+catch a change of the public suffix list, because they pin only a handful of suffixes. An
+update of `psl`, which carries the list, can change which names are detected and where
+the kept suffix of a hostname begins. Updates of `psl` and `psl-types` are therefore merged
+by a person, even patch updates; their pull requests carry a note saying so, and the
+release notes mention a list update. The test `psl_version_is_recorded` fails on every new
+version of `psl` until the person who merges records it. A pull request with a failing
+check is not merged automatically and stays open for a person. Such a pull request is
+never fixed by changing a golden vector.
 
 A version in `Cargo.toml` is raised together with `Cargo.lock`. Lock file maintenance is
 off. The Dependency Dashboard issue lists the updates that are waiting for their seven

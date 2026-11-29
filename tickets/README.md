@@ -476,6 +476,10 @@ Control protocol on the socket (ticket 0020): the client sends one line, `start`
     vectors in `golden_v2.rs`. Once a release has shipped a scheme, changing an existing
     vector of that scheme is a breaking change and needs its own ticket. Before that, the
     tickets that change rules under the scheme may change its vectors.
+  - the one exception is the public suffix list: a hostname under a suffix whose status
+    in the list changed can get a different replacement, or be detected or not, after an
+    update of `psl`. The golden vectors do not catch that, so a person merges `psl`
+    (ticket 0051).
 - **Schemes.** The key file records the scheme of its key in a second line
   `scheme sagiri/v2`; a file without it is `sagiri/v1`. A new key gets the newest scheme,
   and an existing key moves only on the user's explicit request. A fix that changes a
@@ -555,6 +559,10 @@ Dependency update rules (ticket 0036):
   then merged automatically if every check passes.
 - A failing golden vector test on an update is a finding, never a reason to change the
   vector.
+- `psl` and `psl-types` are merged by a person, patch updates included (ticket 0051): an
+  update of the public suffix list can change replacements without failing a golden
+  vector. The test `psl_version_is_recorded` pins the version of `psl` and is updated in
+  the same pull request.
 
 Repository settings are the owner's steps. No ticket changes them: pushing `master`,
 enabling immutable releases, tag and branch rulesets, installing the Renovate app.

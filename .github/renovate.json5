@@ -56,8 +56,22 @@
     // Major updates and every other update type keep the defaults: a pull request at
     // once, merged by a person.
 
+    // The public suffix list. Every list update is a patch release of `psl`, and it can
+    // change which bare names are detected and where the kept suffix of a hostname
+    // begins, so the same key can give another replacement. The golden vectors pin only a
+    // handful of suffixes and do not catch that. A person merges these updates; this rule
+    // comes after the two automerge rules so that it wins over them. The test
+    // `psl_version_is_recorded` in crates/sagiri-core fails on every bump as well.
+    {
+      matchPackageNames: ['psl', 'psl-types'],
+      automerge: false,
+      prBodyNotes: [
+        'A list update can change which names are detected and where the kept suffix of a hostname begins: a hostname under a suffix whose status changed can get a different replacement for the same key. The golden vector tests do not catch that. Check the changes of the list, set `PSL_VERSION` in `crates/sagiri-core/tests/psl_version.rs` to the new version of `psl`, and mention the list update in the release notes.',
+      ],
+    },
+
     // Only adds a note to the pull request body. Both crates must stay at the version
-    // that another dependency already brings in (tickets/README.md). The two rules above
+    // that another dependency already brings in (tickets/README.md). The two automerge rules
     // still apply to them: their patch updates are merged automatically, so in practice
     // the note is read on the 0.x minor and major updates, which a person merges.
     {
