@@ -221,8 +221,8 @@ mod tests {
         assert_eq!(target("unix:3.1").as_deref(), Some("unix/:3.1"));
     }
 
-    /// Without a target display `connect` opens no connection, and `offer` and `owner`
-    /// answer `Offer::Unknown(Owned::NotKnown)` and `None`.
+    /// `target_display` gives `None` for a missing `DISPLAY` and for every form other than
+    /// the local ones. On `None`, `connect` returns early and opens no connection.
     #[test]
     fn target_display_refuses_other_forms() {
         assert_eq!(target_display(None), None);

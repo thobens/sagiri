@@ -160,8 +160,10 @@ Adversaries: A4.
 
 ### G7. Local only
 
-No Sagiri process opens a network connection or resolves a name. The one connection besides
-the control socket is the X display, over its Unix socket: `sagiri-session run` accepts
+No Sagiri process opens a network connection or resolves a name, with one exception:
+arboard's clipboard connection follows `DISPLAY` and can use TCP (see below). The one
+connection besides the control socket is the X display. Sagiri's own X connections use its
+Unix socket: `sagiri-session run` accepts
 only a `DISPLAY` of the form `:N`, `:N.S`, `unix:N` or `unix:N.S`, refuses one with a host
 part (such as `localhost:10.0` of `ssh -X`), and opens its own connections (watcher, tray,
 `TARGETS` query) as `unix/:N`, which `x11rb` resolves to the Unix socket without the TCP
