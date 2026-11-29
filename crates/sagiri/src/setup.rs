@@ -70,7 +70,7 @@ fn mode_warning(path: &Path, config: &Config) -> Option<String> {
     let mode = std::fs::metadata(path).ok()?.permissions().mode();
     (mode & 0o077 != 0).then(|| {
         format!(
-            "sagiri: warning: config file {} holds terms and group or others can read it; \
+            "sagiri: warning: config file {} holds terms and group or others have access to it; \
              it should have mode 0600",
             path.display()
         )
@@ -143,7 +143,14 @@ mod tests {
         fs::write(&path, "terms = [\"Project Falcon\"]\n").unwrap();
         let with_terms = Config::load(&path).unwrap();
         let without_terms = Config::default();
-        for (mode, warns) in [(0o600, false), (0o400, false), (0o640, true), (0o604, true)] {
+        for (mode, warns) in [
+            (0o600, false),
+            (0o400, false),
+            (0o640, true),
+            (0o604, true),
+            (0o620, true),
+            (0o601, true),
+        ] {
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
             let line = mode_warning(&path, &with_terms);
             assert_eq!(line.is_some(), warns, "{mode:o}");

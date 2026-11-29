@@ -237,7 +237,7 @@ them in plain words:
 | A bare hostname under a top-level domain that is also a common file extension or identifier is not detected | `README.md` (What is replaced, and what is not), with the complete list |
 | A hostname in a file name is not detected when its tail is not one the hostname rule recognises, or when it has a private suffix; the local part of an email address followed by `_` stays | `README.md` (What is replaced, and what is not), with the recognised tails |
 | The config file holds the sensitive terms in plain text | `README.md` (Configuration) |
-| A config file with terms that group or others can read is used, not refused, so that dotfiles set-ups keep working; one line on stderr names the file and asks for mode 0600, nothing from the file | `README.md` (Configuration); pinned by `readable_config_with_terms_warns`, `private_config_with_terms_is_silent` and `readable_config_without_terms_is_silent` |
+| A config file with terms that group or others can access is used, not refused, so that dotfiles set-ups keep working; one line on stderr names the file and asks for mode 0600, nothing from the file | `README.md` (Configuration); pinned by `readable_config_with_terms_warns`, `private_config_with_terms_is_silent` and `readable_config_without_terms_is_silent` |
 | In the TUI the original is visible on screen | by design: it is the review screen |
 | Pasted text in memory is not zeroized, and may reach swap or a core dump | not documented; hardening only (out-of-scope adversary) |
 | Kinds on the backlog are not replaced: MAC addresses, secrets and tokens, national phone formats, national identifiers, person names, UUIDs | `README.md` (What is replaced, and what is not) and `tickets/README.md` (Backlog) |

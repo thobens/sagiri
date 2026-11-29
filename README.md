@@ -632,8 +632,9 @@ tray = true
 
 Warning: the config file contains the sensitive terms in plain text. Do not share it and do
 not commit it to a repository. A config file with terms should have mode 0600
-(`chmod 600 ~/.config/sagiri/config.toml`); if group or others can read it, every binary
-prints a warning that names the file before it starts, and still uses the file.
+(`chmod 600 ~/.config/sagiri/config.toml`); if group or others have any access to it,
+every binary prints a warning that names the file before it starts, and still uses the
+file.
 
 ## Checks
 
