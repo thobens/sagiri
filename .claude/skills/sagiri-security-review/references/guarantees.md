@@ -212,7 +212,8 @@ Adversaries: A5, A7.
 - `scripts/check-deps.sh`, part of `scripts/check.sh`, fails when `x11rb` has
   `allow-unsafe-code`, when `x11rb` or `signal-hook` appears twice, when `rand` is a
   normal dependency of `sagiri-core`, or when `sagiri` depends, as a normal or a build
-  dependency, on a crate of its HTTP, TLS, DNS and async deny list. The deny list is not a proof of "no connection".
+  dependency, on a crate of its HTTP, TLS, DNS and async deny list. The deny list is not
+  a proof of "no connection".
 
 Adversary: A7.
 
