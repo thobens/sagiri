@@ -719,7 +719,7 @@ it that names the crate.
 - A patch update of any version, and a minor update of a version from 1.0 on (`4.6` to
   `4.7`), gets its pull request seven days after the release. Before that, Renovate creates
   neither a branch nor a pull request. Renovate merges the pull request itself once all
-  checks on it have passed.
+  checks on it have passed, except for `psl` and `psl-types`, see below.
 - A major update, and a minor update of a `0.x` version (`0.30` to `0.31`, which Cargo
   treats as incompatible), gets its pull request at once and is merged by a person.
 - Every other kind of update, for example a new commit SHA for an unchanged action

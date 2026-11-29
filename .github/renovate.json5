@@ -62,6 +62,9 @@
     // handful of suffixes and do not catch that. A person merges these updates; this rule
     // comes after the two automerge rules so that it wins over them. The test
     // `psl_version_is_recorded` in crates/sagiri-core fails on every bump as well.
+    // `psl-types` is only a dependency of `psl`, and lock file maintenance is off, so
+    // Renovate never opens a pull request for it on its own; it moves together with `psl`.
+    // The match stays so that a direct dependency on it would be covered too.
     {
       matchPackageNames: ['psl', 'psl-types'],
       automerge: false,
