@@ -660,6 +660,18 @@ the documentation of `sagiri-core`. It also builds that documentation with warni
 `cargo doc -p sagiri-core --no-deps --open` shows it. CI runs `scripts/check.sh` on Linux and
 macOS.
 
+Before clippy, `scripts/check.sh` runs `cargo fetch --locked`, which downloads the crates
+of every target named in `Cargo.lock` once, and then `scripts/check-deps.sh`. That script
+reads the dependency tree offline (`cargo tree --locked --offline`) and exits 1, naming
+the crate, if `x11rb` has its feature `allow-unsafe-code`, if `x11rb` or `signal-hook`
+appears in more than one version, if `rand` is a normal dependency of `sagiri-core`, or if
+`sagiri` depends on a crate of the deny list in the script: crates for HTTP, TLS, DNS and
+async runtimes such as `reqwest`, `rustls` and `tokio`. Cargo unifies features across the
+tree, so a dependency update could turn one of these on without any test failing. The deny
+list catches the common crates; it does not prove that Sagiri opens no connection. The
+compiler is pinned too: `rust-toolchain.toml` names a Rust version, which rustup installs
+on first use.
+
 `scripts/x11-test.sh` runs the X11 integration tests of session mode on Linux. They start
 the real `sagiri-session` against a virtual X server and check clipboard replacement, the
 hotkey and the tray icon. The script needs `xvfb-run`, which comes with the X server's Xvfb package,
@@ -735,9 +747,9 @@ needs a new version.
 
 Renovate, as the hosted Mend Renovate GitHub App, opens one pull request per update. Its
 configuration is `.github/renovate.json5`. It covers the crates in the `Cargo.toml` files
-and `Cargo.lock`, the actions in the workflows, which stay pinned to a commit SHA, and the
+and `Cargo.lock`, the actions in the workflows, which stay pinned to a commit SHA, the
 `*_VERSION` variables in the workflows, each of which has a `# renovate:` comment line above
-it that names the crate.
+it that names the crate, and the Rust version in `rust-toolchain.toml`.
 
 - A patch update of any version, and a minor update of a version from 1.0 on (`4.6` to
   `4.7`), gets its pull request seven days after the release. Before that, Renovate creates

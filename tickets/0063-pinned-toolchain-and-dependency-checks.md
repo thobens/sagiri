@@ -1,7 +1,7 @@
 ---
 id: "0063"
 title: Pin the Rust toolchain and check the dependency invariants
-status: todo
+status: done
 depends_on: ["0036"]
 ---
 
