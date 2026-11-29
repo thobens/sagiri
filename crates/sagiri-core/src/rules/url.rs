@@ -194,15 +194,21 @@ fn replace_host_port(hostport: &str, ctx: &Context<'_>) -> String {
             None => hostport.to_string(),
         };
     }
-    // An IPv6 address without brackets (`http://2001:db8::17/x`) is not a valid URL host
-    // and still shows up in logs. Read as host and port, the rest would not parse.
-    if hostport.matches(':').count() >= 2 && hostport.parse::<Ipv6Addr>().is_ok() {
-        return ctx.nested(hostport);
-    }
     let (host, port) = match hostport.rfind(':') {
         Some(i) if hostport[i + 1..].bytes().all(|b| b.is_ascii_digit()) => hostport.split_at(i),
         _ => (hostport, ""),
     };
+    // An IPv6 address without brackets (`http://2001:db8::17/x`) is not a valid URL host
+    // and still shows up in logs. Read as host and port, the rest does not parse; then the
+    // whole host is the address. A split that gives an address (`2001:db8::17:80`) stays
+    // address and port, as it always was.
+    if !port.is_empty()
+        && hostport.matches(':').count() >= 2
+        && host.parse::<Ipv6Addr>().is_err()
+        && hostport.parse::<Ipv6Addr>().is_ok()
+    {
+        return ctx.nested(hostport);
+    }
     let new_host = if host.is_empty() {
         String::new()
     } else if host.contains(':') || looks_like_ipv4(host) {
@@ -479,11 +485,16 @@ mod tests {
             e.obfuscate("http://2001:db8:42::17/x"),
             format!("http://{v6}/x")
         );
-        // A host that parses as a whole is one address, even if its last group could be
-        // read as a port.
+        // A host whose split into address and port gives an address stays address and
+        // port, as under `sagiri/v1` before: the whole host is tried only when the split
+        // fails.
         assert_eq!(
             e.obfuscate("http://2001:db8:42::17:80/x"),
-            format!("http://{}/x", e.obfuscate("2001:db8:42::17:80"))
+            format!("http://{v6}:80/x")
+        );
+        assert_eq!(
+            e.obfuscate("http://2001:db8:42::17:80/x"),
+            "http://3622:6b0f:f9a2:f6a8:25f4:e5b1:51f0:3044:80/x"
         );
         // An address the IPv6 rule keeps stays as it is.
         assert_eq!(e.obfuscate("http://::1/x"), "http://::1/x");

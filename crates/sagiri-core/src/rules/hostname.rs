@@ -682,10 +682,19 @@ mod tests {
         // What is left after the escape still has to be a name.
         assert_eq!(found(r"\n.acme.com"), vec!["acme.com"]);
         assert!(found(r"\nmain.rs").is_empty());
+        // A Windows path: `\t` of `\table.com` is an escape too, so the name is `able.com`.
+        assert_eq!(found(r"C:\new\table.com"), vec!["able.com"]);
+        assert_eq!(
+            engine().obfuscate(r"C:\new\table.com"),
+            format!(r"C:\new\t{}", map("able.com"))
+        );
+        assert_eq!(engine().obfuscate(r"C:\new\table.com"), r"C:\new\tdufi.com");
     }
 
     #[test]
     fn identifiers_stay_untouched() {
+        // `std::net_util.io` moved out of ticket 0068 with the underscore part: `util.io`
+        // after `_` is reported under `sagiri/v1`, as `acme.com` in `my_acme.com` is.
         for text in ["snake_case.rs", "my_module.py", "foo_bar.name"] {
             assert!(found(text).is_empty(), "{text}");
         }
