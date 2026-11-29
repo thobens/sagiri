@@ -21,6 +21,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME, NONE};
 
 use super::{Offer, Owned, Owner, Selection};
+use crate::session::backend::local_display;
 
 /// The targets arboard asks for when it reads text. An owner that lists one of them
 /// offers text.
@@ -44,7 +45,8 @@ const TIMEOUT: Duration = Duration::from_secs(1);
 /// lists its targets. Otherwise `Offer::Unknown` with:
 ///
 /// - `Owned::NotKnown` if `WAYLAND_DISPLAY` is set, since arboard then tries Wayland (even
-///   when it is empty), and if the connection, an atom lookup or the owner request fails;
+///   when it is empty), if `DISPLAY` is not a local display (see `connect`), and if the
+///   connection, an atom lookup or the owner request fails;
 /// - `Owned::No` if the selection has no owner;
 /// - `Owned::Yes` if it has an owner that refuses `TARGETS`, does not answer in time, or
 ///   answers in a way that is not understood.
@@ -61,9 +63,17 @@ pub fn owner(selection: Selection) -> Option<Owner> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         return None;
     }
-    let (conn, _) = RustConnection::connect(None).ok()?;
+    let (conn, _) = connect()?;
     let selection_atom = selection_atom(&conn, selection)?;
     owner_window(&conn, selection_atom)?.map(Owner)
+}
+
+/// A connection to the display of `DISPLAY` over its Unix socket only, and the screen.
+/// `None` if `DISPLAY` is not one of the local forms (a display with a host part is
+/// reached over the network) and if the connection fails.
+fn connect() -> Option<(RustConnection, usize)> {
+    let display = local_display(&std::env::var_os("DISPLAY")?).ok()?;
+    RustConnection::connect(Some(&display)).ok()
 }
 
 /// `Offer::Text` if `listed` contains one of `text`, otherwise `Offer::NoText`.
@@ -103,7 +113,7 @@ fn owner_window(conn: &RustConnection, selection: Atom) -> Option<Option<Window>
 /// Asks for the owner, then for its targets. Once the selection is known to have an
 /// owner, every failure is `Offer::Unknown(Owned::Yes)`.
 fn query(selection: Selection) -> Offer {
-    let Ok((conn, screen)) = RustConnection::connect(None) else {
+    let Some((conn, screen)) = connect() else {
         return Offer::Unknown(Owned::NotKnown);
     };
     let Some(selection_atom) = selection_atom(&conn, selection) else {

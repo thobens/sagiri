@@ -104,6 +104,27 @@ fn run_under_wayland_exits_1() {
     assert!(!dir.path().join("s.sock").exists());
 }
 
+/// A forwarded display (`ssh -X`) is reached over TCP and refused. The message gives the
+/// reason, not the value.
+#[cfg(target_os = "linux")]
+#[test]
+fn run_with_display_host_exits_1() {
+    let dir = TempDir::new().unwrap();
+    let output = run(dir.path())
+        .env("DISPLAY", "localhost:10.0")
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(contains(
+            "has a host part and would be reached over the network",
+        ))
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains("localhost:10.0"));
+    assert!(!dir.path().join("s.sock").exists());
+}
+
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn run_is_unsupported() {

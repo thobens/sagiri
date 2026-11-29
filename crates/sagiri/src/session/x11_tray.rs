@@ -76,9 +76,11 @@ impl Atoms {
 
 /// Connects to the X server and starts the tray thread. From then on a change of `state`
 /// redraws the icon. Errors in the set-up are returned before the thread runs; a missing
-/// tray manager is not an error.
-pub fn start(events: Sender<Event>, state: Arc<TrayState>) -> anyhow::Result<()> {
-    let (conn, screen) = RustConnection::connect(None).context("cannot connect to the X server")?;
+/// tray manager is not an error. `display` has the form `unix/:N` of
+/// `backend::local_display`, so the connection is a Unix socket.
+pub fn start(display: &str, events: Sender<Event>, state: Arc<TrayState>) -> anyhow::Result<()> {
+    let (conn, screen) =
+        RustConnection::connect(Some(display)).context("cannot connect to the X server")?;
     let conn = Arc::new(conn);
     let atoms = Atoms::intern(&conn, screen)?;
     let root = conn.setup().roots[screen].root;

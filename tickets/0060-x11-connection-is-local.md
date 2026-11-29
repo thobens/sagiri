@@ -1,7 +1,7 @@
 ---
 id: "0060"
 title: Refuse an X display that is reached over TCP in session mode
-status: todo
+status: done
 depends_on: ["0021"]
 ---
 

@@ -37,9 +37,11 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Connects to the X server, asks for owner-change notifications of `CLIPBOARD` (and of
 /// `PRIMARY` with `primary = "watch"`), grabs the hotkey if one is set, and starts the
-/// watcher thread. Errors in these steps are returned before the thread runs.
-pub fn start(events: Sender<Event>, settings: &SessionConfig) -> anyhow::Result<()> {
-    let (conn, screen) = RustConnection::connect(None).context("cannot connect to the X server")?;
+/// watcher thread. Errors in these steps are returned before the thread runs. `display`
+/// has the form `unix/:N` of `backend::local_display`, so the connection is a Unix socket.
+pub fn start(display: &str, events: Sender<Event>, settings: &SessionConfig) -> anyhow::Result<()> {
+    let (conn, screen) =
+        RustConnection::connect(Some(display)).context("cannot connect to the X server")?;
     if conn
         .extension_information(xfixes::X11_EXTENSION_NAME)
         .context("cannot query the X server for the XFixes extension")?

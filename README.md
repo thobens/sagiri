@@ -416,6 +416,11 @@ Rules and limits:
   large copy from a slow program can end that way.
 - Linux with X11 only. Under Wayland, on macOS, or without `DISPLAY`, `run` exits with
   status 1 and names the reason.
+- Session mode needs a local X display (`DISPLAY` of the form `:0`, `:0.0`, `unix:0` or
+  `unix:0.0`), which it reaches over its Unix socket only. A display with a host part,
+  such as the forwarded display of `ssh -X` (`localhost:10.0`), would be reached over the
+  network and is refused: `run` exits with status 1. The clipboard access of `sagiri` and
+  `sagiri-cli` follows `DISPLAY` as it is set, including a forwarded display.
 
 On X11 a middle click pastes the PRIMARY selection, which is the text currently selected
 with the mouse, not the clipboard. During a session a middle click therefore still pastes

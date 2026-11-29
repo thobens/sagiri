@@ -160,7 +160,15 @@ Adversaries: A4.
 
 ### G7. Local only
 
-No Sagiri process opens a network connection or resolves a name. The only child processes
+No Sagiri process opens a network connection or resolves a name. The one connection besides
+the control socket is the X display, over its Unix socket: `sagiri-session run` accepts
+only a `DISPLAY` of the form `:N`, `:N.S`, `unix:N` or `unix:N.S`, refuses one with a host
+part (such as `localhost:10.0` of `ssh -X`), and opens its own connections (watcher, tray,
+`TARGETS` query) as `unix/:N`, which `x11rb` resolves to the Unix socket without the TCP
+fallback of `:N`. The `TARGETS` query of `sagiri-cli` does the same and gives
+`Offer::Unknown` for any other `DISPLAY`. Outside session mode, arboard's clipboard
+connection in `sagiri` and `sagiri-cli` follows `DISPLAY` as set, including a host form;
+the README says so. The only child processes
 are `sagiri-cli --hold <selection>` (text through a pipe) and `notify-send` with fixed
 arguments. The control socket carries one of five command words, and the answer is
 `active`, `inactive` or `error` with a fixed reason.
