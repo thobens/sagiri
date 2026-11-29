@@ -5,7 +5,6 @@
 //! choose which of them to replace.
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 use std::fmt;
 use std::ops::Range;
 
@@ -79,12 +78,14 @@ impl fmt::Debug for Rendered {
 /// When matches of several rules overlap, the match that starts first wins; of matches
 /// with the same start the longest wins, and of those the one of the earlier rule.
 ///
-/// Under [`Scheme::V2`] a term ([`Kind::Term`]) that starts inside a match of another rule
-/// and ends after it wins over that match. The part of the match before the term is
-/// searched again by the same rule; what that finds is replaced as usual, and the letters
-/// and digits of the rest of the part are mimicked, unless the whole match is a value that
-/// would not have been replaced (an allowed or a reserved one). A term that lies inside a
-/// match of another rule is left to that match.
+/// Under [`Scheme::V2`] terms ([`Kind::Term`]) are first resolved among themselves in the
+/// same way. A term that wins there and starts inside a match of another rule and ends
+/// after it then wins over that match. The part of the match before the term becomes one
+/// finding of the match's kind: its letters and digits are mimicked as a whole, nothing of
+/// the match is searched again. If the whole match is allowed or would not be replaced (a
+/// reserved name), the part stays as it is. A term that lies wholly inside a match of
+/// another rule is left to that match, and a term that lost to an overlapping term cuts
+/// nothing.
 ///
 /// ```
 /// use sagiri_core::key::Scheme;
@@ -266,32 +267,8 @@ impl Engine {
             depth,
         };
         let mut findings: Vec<Finding> = Vec::new();
-        // With terms to give priority to: the ranges of all accepted candidates, also those
-        // that gave no finding, and the parts of cut values whose uncovered rest is
-        // mimicked.
-        let mut covered: Vec<Range<usize>> = Vec::new();
-        let mut cuts: Vec<(Range<usize>, Kind)> = Vec::new();
-        // Values found again in the part of a cut value before the term.
-        let mut again: BinaryHeap<Reverse<(usize, Reverse<usize>, usize)>> = BinaryHeap::new();
-        let mut primary = candidates.into_iter().peekable();
         let mut accepted_end = 0usize;
-        loop {
-            let take_again = match (primary.peek(), again.peek()) {
-                (None, None) => break,
-                (Some(_), None) => false,
-                (None, Some(_)) => true,
-                (Some(p), Some(Reverse(a))) => *a < order(p),
-            };
-            let (c, cut_once) = if take_again {
-                let Some(Reverse((start, Reverse(len), rule))) = again.pop() else {
-                    break;
-                };
-                let range = start..start + len;
-                (Candidate { range, rule }, true)
-            } else {
-                let Some(c) = primary.next() else { break };
-                (c, false)
-            };
+        for c in candidates {
             // Sorted by start, so only the latest accepted range can overlap.
             if c.range.start < accepted_end {
                 continue;
@@ -301,26 +278,17 @@ impl Engine {
             if rule.kind() != Kind::Term
                 && let Some(term_start) = crossing_term(&terms, &c.range)
             {
-                // The term wins. A value found again in the part before it is cut no
-                // further: what such a value would cover is mimicked with the rest.
-                if !cut_once {
-                    let part = c.range.start..term_start;
-                    for r in rule.detect_for(&text[part.clone()], scheme) {
-                        let r = r.start + part.start..r.end + part.start;
-                        if r.end <= part.end && valid_range(text, &r) {
-                            again.push(Reverse((r.start, Reverse(r.len()), c.rule)));
-                        }
-                    }
-                    if self.replaces(rule.as_ref(), original, &ctx) {
-                        push_cut(&mut cuts, part, rule.kind());
-                    }
+                // The term wins. The part before it is mimicked as a whole, so that it
+                // keeps no more than the whole value would have kept.
+                accepted_end = term_start;
+                if self.replaces(rule.as_ref(), original, &ctx)
+                    && let Some(f) = self.mimic_part(text, c.range.start..term_start, rule.kind())
+                {
+                    findings.push(f);
                 }
                 continue;
             }
             accepted_end = c.range.end;
-            if !terms.is_empty() {
-                covered.push(c.range.clone());
-            }
             if self.allow.matches(original) {
                 continue;
             }
@@ -335,11 +303,7 @@ impl Engine {
                 replacement,
             });
         }
-        if cuts.is_empty() {
-            return findings;
-        }
-        let rest = self.mimic_rest(text, &cuts, &covered);
-        merge_by_start(findings, rest)
+        findings
     }
 
     /// The terms among `candidates` (sorted by [`order`]) as the engine resolves terms
@@ -365,48 +329,18 @@ impl Engine {
         replacement != original && !replacement.contains(['\n', '\r'])
     }
 
-    /// Findings that mimic the parts of `cuts` that no range of `covered` covers. Both
-    /// are sorted by start and free of overlaps.
-    fn mimic_rest(
-        &self,
-        text: &str,
-        cuts: &[(Range<usize>, Kind)],
-        covered: &[Range<usize>],
-    ) -> Vec<Finding> {
-        let mut out = Vec::new();
-        let mut gap = |range: Range<usize>, kind: Kind| {
-            let original = &text[range.clone()];
-            if range.is_empty() || self.allow.matches(original) {
-                return;
-            }
-            let seed = original.to_lowercase();
-            let replacement = self.pseudo.mimic("term-cut", seed.as_bytes(), original);
-            if replacement != original {
-                out.push(Finding {
-                    span: range,
-                    kind,
-                    original: original.to_string(),
-                    replacement,
-                });
-            }
-        };
-        let mut first = 0usize;
-        for (cut, kind) in cuts {
-            while covered.get(first).is_some_and(|c| c.end <= cut.start) {
-                first += 1;
-            }
-            let mut pos = cut.start;
-            for c in covered[first..].iter().take_while(|c| c.start < cut.end) {
-                if c.start > pos {
-                    gap(pos..c.start, *kind);
-                }
-                pos = pos.max(c.end);
-            }
-            if pos < cut.end {
-                gap(pos..cut.end, *kind);
-            }
-        }
-        out
+    /// The finding that mimics `part`, the part of a value of kind `kind` before a term
+    /// that cuts it, or `None` if the mimic leaves the part unchanged.
+    fn mimic_part(&self, text: &str, part: Range<usize>, kind: Kind) -> Option<Finding> {
+        let original = &text[part.clone()];
+        let seed = original.to_lowercase();
+        let replacement = self.pseudo.mimic("term-cut", seed.as_bytes(), original);
+        (replacement != original).then(|| Finding {
+            span: part,
+            kind,
+            original: original.to_string(),
+            replacement,
+        })
     }
 }
 
@@ -422,32 +356,6 @@ fn crossing_term(terms: &[Range<usize>], range: &Range<usize>) -> Option<usize> 
     let i = terms.partition_point(|t| t.start < range.end);
     let t = terms[..i].last()?;
     (t.start > range.start && t.end > range.end).then_some(t.start)
-}
-
-/// Adds `part` to `cuts`, which stay sorted by start and free of overlaps. Parts come in
-/// the order of their start.
-fn push_cut(cuts: &mut Vec<(Range<usize>, Kind)>, part: Range<usize>, kind: Kind) {
-    if let Some((last, _)) = cuts.last_mut()
-        && part.start < last.end
-    {
-        last.end = last.end.max(part.end);
-        return;
-    }
-    cuts.push((part, kind));
-}
-
-/// The findings of `a` and `b`, which do not overlap, sorted by start.
-fn merge_by_start(a: Vec<Finding>, b: Vec<Finding>) -> Vec<Finding> {
-    let mut out = Vec::with_capacity(a.len() + b.len());
-    let mut b = b.into_iter().peekable();
-    for f in a {
-        while let Some(g) = b.next_if(|g| g.span.start < f.span.start) {
-            out.push(g);
-        }
-        out.push(f);
-    }
-    out.extend(b);
-    out
 }
 
 fn valid_range(text: &str, r: &Range<usize>) -> bool {
@@ -614,12 +522,28 @@ mod tests {
     }
 
     #[test]
-    fn part_before_the_term_is_searched_again() {
+    fn part_before_the_term_is_not_searched_again() {
         let e = engine_v2(vec![lit(Kind::Term, "c d", "T"), Box::new(Run)]);
-        // `ab.c` crosses the term; the rule finds `ab.` in the part before it.
-        assert_eq!(e.obfuscate("ab.c d e"), "AB.T E");
+        // `ab.c` crosses the term. The rule would find `ab.` in the part before it, but
+        // the part is mimicked as a whole.
+        let part = e.pseudo().mimic("term-cut", b"ab.", "ab.");
+        assert_eq!(e.obfuscate("ab.c d e"), format!("{part}T E"));
+        let f = e.analyze("ab.c d e");
+        assert_eq!((f[0].span.clone(), f[0].kind), (0..3, Kind::Hostname));
         // Without the term in the way nothing changes.
         assert_eq!(e.obfuscate("ab.c e"), "AB.C E");
+    }
+
+    #[test]
+    fn values_inside_the_cut_part_are_not_found() {
+        // `ab` lies in the part of `xab` before the term: it is mimicked with the part.
+        let e = engine_v2(vec![
+            lit(Kind::Term, "bc", "T"),
+            lit(Kind::Url, "xab", "U"),
+            lit(Kind::Email, "a", "M"),
+        ]);
+        let part = e.pseudo().mimic("term-cut", b"xa", "xa");
+        assert_eq!(e.obfuscate("xabc"), format!("{part}T"));
     }
 
     #[test]

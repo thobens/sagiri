@@ -80,13 +80,6 @@ fn term_wins_over_an_overlapping_name() {
 fn term_wins_over_other_values_that_start_before_it() {
     let e = test_engine(Scheme::V2);
     let cases = [
-        // The URL is found again before the term, with its usual host and userinfo.
-        (
-            "https://jane:pw@wiki.acme-corp.com/Project Falcon",
-            "Project Falcon",
-            35,
-            "https://inik:af@zevo.redo-obud.com/Zemoseb Nimili",
-        ),
         // The part before the term is not a name on its own: it is mimicked.
         (
             "db01.acme-corp.com_secretx",
@@ -106,9 +99,98 @@ fn term_wins_over_other_values_that_start_before_it() {
         assert_term_replaced(&e, text, term, at);
         assert_eq!(e.obfuscate(text), want, "{text}");
     }
-    // The URL before the term gets the replacement it gets on its own.
-    let url = e.obfuscate("https://jane:pw@wiki.acme-corp.com/");
-    assert!(e.obfuscate(cases[0].0).starts_with(&url));
+}
+
+/// The part of a value before the term keeps no more than the whole value kept: it is
+/// mimicked as a whole and not searched again, so a label of the name that is also a
+/// public suffix (`co.uk`, `dev`) is replaced, as it is in the whole name.
+#[test]
+fn cut_part_keeps_no_more_than_the_value() {
+    let terms = [
+        "acme-corp.com Falcon",
+        "Project Falcon",
+        "10 Falcon",
+        "1111 Falcon",
+    ];
+    let e = engine_with(Scheme::V2, &terms);
+    let cases = [
+        // (text, term, at, output, labels of the original that the output must not keep)
+        (
+            "x.build.acme-corp.com Falcon",
+            "acme-corp.com Falcon",
+            8,
+            "u.amoba.asin-fipo.afe Onegal",
+            &["build"][..],
+        ),
+        (
+            "secret-project.co.uk.acme-corp.com Falcon",
+            "acme-corp.com Falcon",
+            21,
+            "esukeg-nineben.od.fe.asin-fipo.afe Onegal",
+            &["secret", "project", ".co.", ".uk."][..],
+        ),
+        (
+            "https://payroll.dev.acme-corp.com Falcon",
+            "acme-corp.com Falcon",
+            20,
+            "vovum://soranal.abi.asin-fipo.afe Onegal",
+            &["payroll", ".dev."][..],
+        ),
+        // A URL is mimicked as a whole, its scheme included.
+        (
+            "https://jane:pw@wiki.acme-corp.com/Project Falcon",
+            "Project Falcon",
+            35,
+            "bizot://beso:be@itin.efik-zezi.egi/Zemoseb Nimili",
+            &["https", "jane", "wiki", "acme", "corp", ".com"][..],
+        ),
+        // The number of digits of each part of an address before the term stays.
+        (
+            "192.0.2.10 Falcon",
+            "10 Falcon",
+            8,
+            "693.8.2.25 Goloto",
+            &["192.0.2."][..],
+        ),
+        // A card number keeps its grouping, not its brand prefix.
+        (
+            "4111 1111 1111 1111 Falcon",
+            "1111 Falcon",
+            15,
+            "7416 9315 9037 8693 Arosal",
+            &["4111"][..],
+        ),
+    ];
+    for (text, term, at, want, gone) in cases {
+        assert_term_replaced(&e, text, term, at);
+        let out = e.obfuscate(text);
+        assert_eq!(out, want, "{text}");
+        for g in gone {
+            assert!(!out.contains(g), "{text} -> {out} keeps {g}");
+        }
+        // One finding before the term: the part, of the kind of the value it was cut from.
+        let findings = e.analyze(text);
+        assert_eq!(findings.len(), 2, "{text}");
+        assert_eq!(findings[0].span, 0..at, "{text}");
+    }
+}
+
+/// Where a term does not win over a value, the term stays as the value leaves it. These
+/// are accepted limits (README, What is replaced, and what is not).
+#[test]
+fn terms_that_do_not_win() {
+    let e = engine_with(Scheme::V2, &["Falcon"]);
+    // Inside a query key: the URL wins, and the key stays.
+    assert_eq!(
+        e.obfuscate("https://build.acme-corp.com/?Falcon=1"),
+        "https://isisa.redo-obud.com/?Falcon=3"
+    );
+    // A term that loses to an overlapping term cuts nothing.
+    let e = engine_with(Scheme::V2, &["build.acme-corp.com", "acme-corp.com Falcon"]);
+    for text in ["x.build.acme-corp.com Falcon", "build.acme-corp.com Falcon"] {
+        let out = e.obfuscate(text);
+        assert!(out.ends_with(" Falcon"), "{text} -> {out}");
+    }
 }
 
 #[test]

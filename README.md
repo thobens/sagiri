@@ -356,13 +356,24 @@ before, or no longer.
 - **Other forms of a term.** A term is matched as written, ignoring case, as a whole word.
   With the term `Falcon`, the plural `Falcons` and the compound `ProjectFalcon` stay; with
   the term `Project Falcon`, `Project-Falcon`, `Project_Falcon` and `Project  Falcon` (two
-  spaces) stay. A term in a query key stays too:
-  `https://build.acme-corp.com/?Falcon=1`. Add every form that matters to `terms`.
+  spaces) stay. Add every form that matters to `terms`.
+- **A term inside another value.** A term that lies wholly inside a value that starts
+  before it, or at the same place, is replaced as part of that value. In a URL path it is
+  still replaced, but in a query key it stays: `https://build.acme-corp.com/?Falcon=1`
+  keeps `Falcon`. As part of a hostname it keeps what the hostname keeps.
 - **The rest of a term after a value that starts before it, with a key under
   `sagiri/v1`.** Such a key keeps the value that starts first: with the term
   `build.acme-corp.com Falcon`, `x.build.acme-corp.com Falcon` is replaced as the name
   `x.build.acme-corp.com`, and `Falcon` stays. A key under `sagiri/v2` replaces the whole
-  term and the part before it (`x.`) on its own; `sagiri --upgrade-scheme` moves the key.
+  term, and the part of the name before it (`x.`) keeps only its shape: its letters and
+  digits are replaced one by one, also those of a URL's scheme, a suffix or an IP address
+  (`192.0.2.10 Falcon` with the term `10 Falcon` keeps the number of digits of `192.0.2.`).
+  That part gets its own replacement, not the one the same text gets elsewhere.
+  `sagiri --upgrade-scheme` moves the key.
+- **Terms that overlap each other.** Where two terms overlap, the one that starts first
+  wins, and the other is not replaced as a term. With the terms `build.acme-corp.com` and
+  `acme-corp.com Falcon`, `build.acme-corp.com Falcon` keeps `Falcon`, also under
+  `sagiri/v2`.
 - **The rest of a value that starts inside a term and goes on after it.** The term is
   replaced, the rest stays: with the term `Project Falcon`, `.acme-corp.com` in
   `Project Falcon.acme-corp.com` stays.
