@@ -16,21 +16,112 @@ pub mod url;
 
 /// The spaces that may stand between the groups of a number: ASCII space, U+00A0
 /// (no-break space) and U+202F (narrow no-break space).
-const GROUP_SPACES: [&str; 3] = [" ", "\u{a0}", "\u{202f}"];
-
-/// Byte length of a group space at byte offset `at` of `text`, or 0 if there is none.
-/// The length keeps a caller that walks bytes on character boundaries.
-pub(crate) fn group_space_len(text: &str, at: usize) -> usize {
-    let rest = text.as_bytes().get(at..).unwrap_or_default();
-    GROUP_SPACES
-        .iter()
-        .find(|s| rest.starts_with(s.as_bytes()))
-        .map_or(0, |s| s.len())
-}
+const GROUP_SPACES: [char; 3] = [' ', '\u{a0}', '\u{202f}'];
 
 /// True if `c` is a group space.
 pub(crate) fn is_group_space(c: char) -> bool {
-    matches!(c, ' ' | '\u{a0}' | '\u{202f}')
+    GROUP_SPACES.contains(&c)
+}
+
+/// Byte length of a group space at byte offset `at` of `text`, or 0 if there is none
+/// (also if `at` is not on a character boundary). The length keeps a caller that walks
+/// bytes on character boundaries.
+pub(crate) fn group_space_len(text: &str, at: usize) -> usize {
+    text.get(at..)
+        .and_then(|rest| rest.chars().next())
+        .filter(|&c| is_group_space(c))
+        .map_or(0, char::len_utf8)
+}
+
+/// Shared by the tests of the rules that take a group space between the groups of a
+/// number.
+#[cfg(test)]
+pub(crate) mod test_support {
+    /// The group spaces other than the ASCII space.
+    pub(crate) const NO_BREAK_SPACES: [char; 2] = ['\u{a0}', '\u{202f}'];
+
+    const PREFIX: &str = "copied:\u{a0}";
+    const SUFFIX: &str = "\u{a0}end";
+
+    /// `number` with every ASCII space replaced by `space`, inside a sentence that has
+    /// no-break spaces around it. Returns the text and the byte range of the number in it.
+    pub(crate) fn spaced_with(number: &str, space: char) -> (String, std::ops::Range<usize>) {
+        let n = number.replace(' ', &space.to_string());
+        let text = format!("{PREFIX}{n}{SUFFIX}");
+        (text, PREFIX.len()..PREFIX.len() + n.len())
+    }
+
+    /// For each no-break space between the groups of `number` (written with ASCII
+    /// spaces), `rule` reports one range that covers the whole number, on character
+    /// boundaries, and `engine` makes one finding of it.
+    pub(crate) fn assert_no_break_space_is_a_separator(
+        rule: &dyn crate::rule::Rule,
+        engine: &crate::engine::Engine,
+        number: &str,
+    ) {
+        for space in NO_BREAK_SPACES {
+            let (text, range) = spaced_with(number, space);
+            let at = format!("U+{:04X}", u32::from(space));
+            assert_eq!(rule.detect(&text), vec![range.clone()], "{at}");
+            assert!(text.is_char_boundary(range.start) && text.is_char_boundary(range.end));
+            let f = engine.analyze(&text);
+            assert_eq!(f.len(), 1, "{at}");
+            assert_eq!(f[0].span, range, "{at}");
+        }
+    }
+
+    /// For each no-break space, `number` written with it maps to the replacement of
+    /// `number` written with ASCII spaces, and keeps its own separators.
+    pub(crate) fn assert_no_break_space_maps_like_a_space(
+        engine: &crate::engine::Engine,
+        number: &str,
+    ) {
+        let plain = engine.obfuscate(number);
+        assert_ne!(plain, number);
+        for space in NO_BREAK_SPACES {
+            let n = number.replace(' ', &space.to_string());
+            let out = engine.obfuscate(&n);
+            let at = format!("U+{:04X}", u32::from(space));
+            assert_eq!(out.matches(space).count(), n.matches(space).count(), "{at}");
+            assert!(!out.contains(' '), "{at}");
+            assert_eq!(out.replace(space, " "), plain, "{at}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{NO_BREAK_SPACES, spaced_with};
+    use super::*;
+    use crate::engine::Engine;
+    use crate::key::Key;
+    use crate::pseudo::Pseudonymizer;
+    use crate::rule::Kind;
+
+    #[test]
+    fn no_break_space_numbers_found_by_the_default_rules() {
+        let engine = Engine::new(
+            Pseudonymizer::new(&Key::from_bytes(std::array::from_fn(|i| i as u8))),
+            default_rules(),
+        );
+        for (number, kind) in [
+            ("+41 79 123 45 67", Kind::Phone),
+            ("4111 1111 1111 1111", Kind::PaymentCard),
+            ("DE89 3704 0044 0532 0130 00", Kind::Iban),
+        ] {
+            for space in NO_BREAK_SPACES {
+                let (text, range) = spaced_with(number, space);
+                let f = engine.analyze(&text);
+                assert_eq!(f.len(), 1, "{kind:?} U+{:04X}", u32::from(space));
+                assert_eq!(f[0].kind, kind);
+                assert_eq!(f[0].span, range);
+                // Same replacement as with ASCII spaces, separators as written.
+                let plain = engine.obfuscate(number);
+                let (expected, _) = spaced_with(&plain, space);
+                assert_eq!(engine.obfuscate(&text), expected);
+            }
+        }
+    }
 }
 
 /// All built-in rules, in `Kind` order: url, email, ipv4, ipv6, hostname,

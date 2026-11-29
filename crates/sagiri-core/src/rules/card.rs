@@ -249,6 +249,7 @@ mod tests {
     use crate::engine::Engine;
     use crate::key::Key;
     use crate::pseudo::Pseudonymizer;
+    use crate::rules::test_support;
     use proptest::prelude::*;
 
     fn engine() -> Engine {
@@ -299,45 +300,18 @@ mod tests {
         }
     }
 
-    const NUMBER: &str = "4111 1111 1111 1111";
-    const RULE: PaymentCardRule = PaymentCardRule;
-    const PREFIX: &str = "copied:\u{a0}";
-    const SUFFIX: &str = "\u{a0}end";
-
-    /// `number` with every ASCII space replaced by `space`, inside a sentence. Returns the
-    /// text and the byte range of the number in it.
-    fn spaced_with(number: &str, space: char) -> (String, std::ops::Range<usize>) {
-        let n = number.replace(' ', &space.to_string());
-        let text = format!("{PREFIX}{n}{SUFFIX}");
-        (text, PREFIX.len()..PREFIX.len() + n.len())
-    }
-
     #[test]
     fn no_break_space_is_a_separator() {
-        for space in ['\u{a0}', '\u{202f}'] {
-            let (text, range) = spaced_with(NUMBER, space);
-            let got = RULE.detect(&text);
-            assert_eq!(got, vec![range.clone()], "U+{:04X}", u32::from(space));
-            assert!(text.is_char_boundary(range.start) && text.is_char_boundary(range.end));
-            let f = engine().analyze(&text);
-            assert_eq!(f.len(), 1, "U+{:04X}", u32::from(space));
-            assert_eq!(f[0].span, range);
-        }
+        test_support::assert_no_break_space_is_a_separator(
+            &PaymentCardRule,
+            &engine(),
+            "4111 1111 1111 1111",
+        );
     }
 
     #[test]
     fn no_break_space_maps_like_a_space() {
-        let e = engine();
-        let plain = e.obfuscate(NUMBER);
-        assert_ne!(plain, NUMBER);
-        for space in ['\u{a0}', '\u{202f}'] {
-            let n = NUMBER.replace(' ', &space.to_string());
-            let out = e.obfuscate(&n);
-            // The separators of the original stay.
-            assert_eq!(out.matches(space).count(), n.matches(space).count());
-            assert!(!out.contains(' '));
-            assert_eq!(out.replace(space, " "), plain, "U+{:04X}", u32::from(space));
-        }
+        test_support::assert_no_break_space_maps_like_a_space(&engine(), "4111 1111 1111 1111");
     }
 
     #[test]

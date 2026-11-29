@@ -310,6 +310,13 @@ before, or no longer.
 - **Card numbers of other brands** than Visa, Mastercard, American Express, Discover,
   Diners Club, JCB, UnionPay and Maestro, such as `2200000000000004`, and **a spaced card
   number directly next to another group of digits**, such as `4111 1111 1111 1111 123`.
+- **Numbers with other separators between their groups.** Between the groups of a phone
+  number, card number or IBAN, a space, a no-break space (U+00A0) and a narrow no-break
+  space (U+202F) are accepted, and for some kinds `-` or `.`. A number whose groups are
+  joined by a thin space (U+2009) or a figure space (U+2007) stays, and so do
+  `+41 79/123 45 67` (`/` in a phone number), `(+41) 79 123 45 67` (the country code in
+  parentheses), `DE89-3704-0044-0532-0130-00` (`-` in an IBAN) and `4111.1111.1111.1111`
+  (`.` in a card number).
 - **Digits after a phone number**, up to the 15 digits a phone number can have, are taken
   as part of it. In `+41 79 123 45 67 4111 1111 1111 1111` the group `4111` is replaced
   with the phone number, and the card number is not found, so `1111 1111 1111` stays.
