@@ -555,6 +555,32 @@ mod tests {
         assert_eq!(e.obfuscate("foo"), format!("foo{}", "!".repeat(9)));
     }
 
+    /// Like `Whole`, but keeps the default of `Rule::nests`.
+    struct WholeUndeclared;
+
+    impl Rule for WholeUndeclared {
+        fn kind(&self) -> Kind {
+            Kind::Term
+        }
+        fn detect(&self, text: &str) -> Vec<Range<usize>> {
+            text.match_indices("foo")
+                .map(|(i, m)| i..i + m.len())
+                .collect()
+        }
+        fn replace(&self, original: &str, ctx: &Context<'_>) -> String {
+            format!("{}!", ctx.nested(original))
+        }
+    }
+
+    #[test]
+    fn undeclared_nesting_terminates_past_the_limit() {
+        let e = engine(vec![Box::new(WholeUndeclared)]);
+        // The contexts at depths 0 to 8 each append one "!". The rule does not report
+        // nesting, so it runs once more at depth 9 and appends a tenth. Its `nested`
+        // call from there gets the fragment back unchanged.
+        assert_eq!(e.obfuscate("foo"), format!("foo{}", "!".repeat(10)));
+    }
+
     #[test]
     fn values_at_the_nesting_limit_are_replaced() {
         let key = Key::from_bytes(std::array::from_fn(|i| i as u8));

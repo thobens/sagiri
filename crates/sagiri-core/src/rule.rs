@@ -164,6 +164,8 @@ impl Kind {
 ///         if ctx.is_allowed(value) {
 ///             return original.to_string();
 ///         }
+///         // A value that `nested` leaves unchanged gets pseudo-text, also past the
+///         // nesting limit. So this rule keeps the default of `Rule::nests`.
 ///         let nested = ctx.nested(value);
 ///         let value = if nested != value {
 ///             nested
@@ -202,13 +204,15 @@ pub trait Rule: Send + Sync {
     /// `original` and key must always give the same result. A result equal to `original`
     /// keeps the value; a result with a line break is discarded and the value is kept.
     fn replace(&self, original: &str, ctx: &Context<'_>) -> String;
-    /// True if [`replace`](Self::replace) calls [`Context::nested`]. The default is
-    /// `false`.
+    /// True if this rule must not run past the nesting limit. The default is `false`.
     ///
-    /// At the nesting limit the engine runs only the rules that return `false` here, so
-    /// that the values in a fragment are still replaced and the recursion ends. A rule
-    /// that returns `false` but calls `nested` anyway gets its fragment back unchanged at
-    /// that depth.
+    /// A `nested` call made at depth 8 runs only the rules that return `false` here, and
+    /// a `nested` call made in that run gets its fragment back unchanged. Return `true`
+    /// if [`replace`](Self::replace) calls [`Context::nested`] and keeps what comes back,
+    /// as the URL rule does with the parts of a URL: run past the limit, such a rule
+    /// would keep values in the clear. A rule that never calls `nested`, or that replaces
+    /// a fragment `nested` left unchanged, as the example of [`Rule`] does, keeps the
+    /// default and still runs at the limit.
     fn nests(&self) -> bool {
         false
     }
