@@ -604,6 +604,19 @@ fn silent_text_owner_is_cleared() {
     );
 }
 
+/// Copies `SAMPLE` as plain text and waits until the session replaces it. A test that
+/// checks that a selection was left alone calls this afterwards, so that "skipped" cannot
+/// pass for a session that never noticed the selection.
+fn assert_still_watching() {
+    let mut clipboard = Clipboard::new();
+    clipboard.copy(SAMPLE);
+    let replaced = clipboard.replaced(SAMPLE);
+    assert!(
+        !replaced.contains(SAMPLE_IP),
+        "the plain text was not replaced"
+    );
+}
+
 /// `xclip -t image/png` answers a text request with the PNG; the session must still treat
 /// the clipboard as holding no text and leave it alone.
 #[test]
@@ -620,6 +633,7 @@ fn x11_image_from_xclip_left_alone() {
     );
     let log = std::fs::read_to_string(session.log()).unwrap();
     assert_eq!(log.trim(), "sagiri-session: session started", "{log}");
+    assert_still_watching();
 }
 
 /// Pins a documented limit (README, session mode, "Rules and limits"): an owner that
@@ -641,6 +655,7 @@ fn rich_only_selection_is_left_alone() {
     );
     let log = std::fs::read_to_string(session.log()).unwrap();
     assert_eq!(log.trim(), "sagiri-session: session started", "{log}");
+    assert_still_watching();
 }
 
 #[test]
