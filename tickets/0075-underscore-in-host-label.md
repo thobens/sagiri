@@ -80,19 +80,31 @@ released, v2 keys get the new detection from the start.
 - **Where `_` may stand.** Under `sagiri/v2` every label but the last may hold `_` where it
   may hold `-` (not first, not last). The last label has none, so `acme-corp.com_old`
   still ends at `com`, and `_ldap._tcp.acme-corp.com` still starts at `tcp`.
-- **A candidate with `_` that is no name** (`build.acme-corp.com_backup.tar.gz`) is cut
-  before the first `_` of a label, from the right, until a name is left
-  (`build.acme-corp.com`). If no cut gives one, the `sagiri/v1` detection runs over it,
-  so the names that `sagiri/v1` finds in it are still found, except after `::`. A
-  differential run over about 9500 fictional lines found no name that `sagiri/v1`
-  replaces and `sagiri/v2` leaves in the clear, other than those after `::`.
+- **A candidate with `_`** is read from the left in parts. A part is the longest name
+  that starts at the start of the part and ends at the end of the candidate or right
+  before the first `_` of a label (`build.acme-corp.com` in
+  `build.acme-corp.com_backup.tar.gz`); the next part starts after that `_`, so the
+  second name of `x.acme-corp.com_<60 letters>.acme-corp.com` is found too
+  (`rest_after_a_cut_is_read_too`). Where no part starts, the
+  candidate has no more parts. Past the first part, ends are tried only within 317 bytes
+  (`MAX_NAME_LEN` plus 64 for a droppable tail), and only ends whose last label can end a
+  name, so detection stays linear (`worst_case_inputs_finish_under_v2` in
+  `tests/cost.rs`).
+- **The ranges of `sagiri/v1` are reported as well.** The engine keeps the longer v2 name
+  where it can, and falls back to the v1 name where the v2 name overlaps a value another
+  rule found first (`a::b_build.acme-corp.com`, `a::b` being an IPv6 address) or where no
+  part was found. So v2 keeps nothing in the clear that v1 replaces, except the code
+  shape below and the block of an address inside a name (`ip_10-20-30-40` keeps `10`,
+  which v1 replaced as a label). A differential run over about 19,000 fictional lines,
+  the reviewer's included, confirms that list.
 - **Identifiers.** `snake_case.rs`, `my_module.py` and `foo_bar.name` are kept by the
   ambiguous top-level domains, which apply to the whole name as to a name without `_`:
   a name with `_` under one of them stays in the clear, as one without `_` does. A name
-  with `_` directly after `::` that follows a letter, a digit or `_` (`std::net_util.io`,
-  `ns::my_build.acme-corp.com`) is a path in code and not reported at all, also not the
-  part after the `_` that `sagiri/v1` reports. A name without `_` after `::`
-  (`acme::db.acme-corp.com`) is reported as under `sagiri/v1`.
+  directly after `::` that follows a letter, a digit or `_`, with exactly two labels, a
+  `_` in the first and no `-` (`std::net_util.io`, `ns::my_module.py`), is a path in code
+  and not reported at all, also not the part after the `_` that `sagiri/v1` reports. Any
+  other name after `::` is reported as anywhere else (`ns::my_build.acme-corp.com`,
+  `fe80::a_b.acme-corp.com`, `a::b_192.0.2.10.nip.io`).
 - **Dashed address after `_`.** A `_` ends a part of a label as a `-` does when an IPv4
   address is looked for inside it, so `ip_10-20-30-40.ec2.internal` gets the address
   mapping under `sagiri/v2`; the four numbers must still be joined by `-`.

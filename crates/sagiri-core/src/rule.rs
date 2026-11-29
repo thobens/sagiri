@@ -253,7 +253,7 @@ pub trait Rule: Send + Sync {
     }
     /// Replacement for one matched string.
     ///
-    /// `original` is the text of one range from [`detect`](Self::detect). The same
+    /// `original` is the text of one range from [`detect_for`](Self::detect_for). The same
     /// `original` and key must always give the same result. A result equal to `original`
     /// keeps the value; a result with a line break is discarded and the value is kept.
     fn replace(&self, original: &str, ctx: &Context<'_>) -> String;

@@ -296,11 +296,14 @@ before, or no longer.
   the domain is replaced as a hostname, and `jane` stays. The same holds for a domain
   with `_` in a label: in `jane@my_build.acme-corp.com` the domain is replaced as a
   hostname, and `jane` stays.
-- **A name with `_` directly after `::`**, such as `std::net_util.io` or
-  `ns::my_build.acme-corp.com`: it is taken for a path in code, as in Rust or C++, and
-  stays as a whole. A name without `_` after `::` (`ns::build.acme-corp.com`) is
-  replaced. A key under `sagiri/v1` replaces the part after the last `_` instead
-  (`util.io`, `build.acme-corp.com`).
+- **A name that looks like a path in code after `::`.** A name directly after `::` that
+  follows a letter, a digit or `_`, with exactly two labels, a `_` in the first label and
+  no `-`, such as `std::net_util.io` or `ns::my_module.py`, is taken for a path in code,
+  as in Rust or C++, and stays as a whole. Every other name after `::` is replaced:
+  `ns::my_build.acme-corp.com` (three labels), `ns::my-build_x.acme-corp.com` (a `-`),
+  `ns::build.my_acme.com` (`_` in another label), `ns::build.acme-corp.com`, and
+  `::net_util.io` (nothing before the `::`). A key under `sagiri/v1` replaces the part
+  after the `_` of such a path instead (`util.io`).
 - **The path, the fragment and a query part without `=` in a URL**, such as the token in
   `https://build.acme-corp.com/reset/abc123def456`, in
   `https://build.acme-corp.com/callback#access_token=abc123def456&token_type=bearer` or in

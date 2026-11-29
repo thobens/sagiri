@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use sagiri_core::engine::Engine;
-use sagiri_core::key::Key;
+use sagiri_core::key::{Key, Scheme};
 use sagiri_core::pseudo::Pseudonymizer;
 use sagiri_core::rules::default_rules;
 
@@ -107,4 +107,48 @@ fn long_url_host_is_replaced() {
     // Seeded by the lower-cased host: another spelling gives the same host.
     let upper = e.obfuscate(&format!("https://{}/x?y=1", host.to_uppercase()));
     assert_eq!(upper.to_lowercase(), out);
+}
+
+/// Inputs that are linear under `sagiri/v1` and took time quadratic in their length under
+/// `sagiri/v2`, where a host label may hold `_` (ticket 0075).
+#[test]
+fn worst_case_inputs_finish_under_v2() {
+    let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);
+    let e = Engine::new(Pseudonymizer::new(&key), default_rules());
+    let cases = [
+        ("cuts of one candidate", build("", "a_a.", "com_x"), None),
+        ("many small candidates", build("", "a_b.cc ", ""), None),
+        ("names in every cut", build("", "com_com.", "com"), None),
+        (
+            "reserved names in every cut",
+            build("", "a.example.com_", "a"),
+            None,
+        ),
+        (
+            "ambiguous domains between names",
+            build("", "a.co_x.rs_x.rs_x.rs_x.rs_", "a"),
+            None,
+        ),
+        ("underscores in one label", build("", "x_", "x.com"), None),
+        (
+            "file extensions",
+            build("my_acme-corp.com", ".log", ""),
+            Some("my_acme-corp.com"),
+        ),
+        (
+            "short names",
+            build("", "a.com_", "a"),
+            Some("a.com_a.com_"),
+        ),
+    ];
+    for (name, text, replaced) in cases {
+        let t = Instant::now();
+        let out = e.obfuscate(&text);
+        let took = t.elapsed();
+        assert!(took < LIMIT, "{name}: {took:?}");
+        assert_eq!(out.len(), text.len(), "{name}");
+        if let Some(piece) = replaced {
+            assert!(!out.contains(piece), "{name}: {piece} is kept");
+        }
+    }
 }
