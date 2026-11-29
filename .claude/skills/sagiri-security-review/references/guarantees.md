@@ -166,9 +166,15 @@ only a `DISPLAY` of the form `:N`, `:N.S`, `unix:N` or `unix:N.S`, refuses one w
 part (such as `localhost:10.0` of `ssh -X`), and opens its own connections (watcher, tray,
 `TARGETS` query) as `unix/:N`, which `x11rb` resolves to the Unix socket without the TCP
 fallback of `:N`. The `TARGETS` query of `sagiri-cli` does the same and gives
-`Offer::Unknown` for any other `DISPLAY`. Outside session mode, arboard's clipboard
-connection in `sagiri` and `sagiri-cli` follows `DISPLAY` as set, including a host form;
-the README says so. The only child processes
+`Offer::Unknown` for any other `DISPLAY`. The clipboard itself is read and written through
+arboard, which connects with `DISPLAY` as set (`RustConnection::connect(None)`), in
+`sagiri`, `sagiri-cli` and in session mode alike; the README says so. A host form there
+means TCP. In session mode `DISPLAY` is local, but arboard keeps the TCP fallback of `:N`
+to `localhost:6000+N`: if the socket cannot be reached at the moment arboard connects,
+the connection that carries the clipboard text goes to whoever listens on that port. The
+window is small (the watcher has just connected over the socket, and `/tmp/.X11-unix` is
+root-owned and sticky), and closing it needs a display given to arboard without changing
+the environment. The only child processes
 are `sagiri-cli --hold <selection>` (text through a pipe) and `notify-send` with fixed
 arguments. The control socket carries one of five command words, and the answer is
 `active`, `inactive` or `error` with a fixed reason.

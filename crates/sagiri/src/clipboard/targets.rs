@@ -9,6 +9,7 @@
 //! `owner` tells which window owns a selection, so that the session can tell its own
 //! write from another program's copy of the same text.
 
+use std::ffi::OsStr;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -68,11 +69,17 @@ pub fn owner(selection: Selection) -> Option<Owner> {
     owner_window(&conn, selection_atom)?.map(Owner)
 }
 
+/// The display to connect to for a `DISPLAY` of `value`, in the form that `x11rb` reaches
+/// over the Unix socket only. `None` without `DISPLAY` and if it is not one of the local
+/// forms (a display with a host part is reached over the network).
+fn target_display(value: Option<&OsStr>) -> Option<String> {
+    local_display(value?).ok()
+}
+
 /// A connection to the display of `DISPLAY` over its Unix socket only, and the screen.
-/// `None` if `DISPLAY` is not one of the local forms (a display with a host part is
-/// reached over the network) and if the connection fails.
+/// `None` if `target_display` refuses `DISPLAY` and if the connection fails.
 fn connect() -> Option<(RustConnection, usize)> {
-    let display = local_display(&std::env::var_os("DISPLAY")?).ok()?;
+    let display = target_display(std::env::var_os("DISPLAY").as_deref())?;
     RustConnection::connect(Some(&display)).ok()
 }
 
@@ -201,6 +208,28 @@ mod tests {
     use super::*;
 
     const TEXT: [Atom; 3] = [31, 40, 41];
+
+    fn target(value: &str) -> Option<String> {
+        target_display(Some(OsStr::new(value)))
+    }
+
+    #[test]
+    fn target_display_is_the_unix_socket_form() {
+        assert_eq!(target(":0").as_deref(), Some("unix/:0"));
+        assert_eq!(target(":1.2").as_deref(), Some("unix/:1.2"));
+        assert_eq!(target("unix:0").as_deref(), Some("unix/:0"));
+        assert_eq!(target("unix:3.1").as_deref(), Some("unix/:3.1"));
+    }
+
+    /// Without a target display `connect` opens no connection, and `offer` and `owner`
+    /// answer `Offer::Unknown(Owned::NotKnown)` and `None`.
+    #[test]
+    fn target_display_refuses_other_forms() {
+        assert_eq!(target_display(None), None);
+        for value in ["", "localhost:10.0", "192.0.2.7:0", "tcp/host:0", "unix/:0"] {
+            assert_eq!(target(value), None, "{value}");
+        }
+    }
 
     #[test]
     fn decide_text_target_listed() {

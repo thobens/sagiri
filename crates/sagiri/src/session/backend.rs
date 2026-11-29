@@ -30,7 +30,7 @@ const NO_DISPLAY: &str = "no X display: DISPLAY is not set";
 /// The reason given for a `DISPLAY` with a host part, such as `localhost:10.0` of
 /// `ssh -X`: such a display is reached over TCP.
 const REMOTE_DISPLAY: &str = "the X display has a host part and would be reached over the \
-                              network; session mode needs a local display such as :0";
+                              network; a local display such as :0 is needed";
 
 /// The reason given for a `DISPLAY` that has none of the local forms.
 const MALFORMED_DISPLAY: &str = "DISPLAY is not a local X display such as :0";
@@ -44,7 +44,14 @@ pub fn local_display(value: &OsStr) -> Result<String, &'static str> {
     let value = value.to_str().ok_or(MALFORMED_DISPLAY)?;
     let (host, rest) = value.rsplit_once(':').ok_or(MALFORMED_DISPLAY)?;
     if !host.is_empty() && host != "unix" {
-        return Err(REMOTE_DISPLAY);
+        // `proto/host`: a host after the protocol means TCP. A protocol without a host
+        // (`unix/:0`) and a socket path (`/tmp/x:0`) are not one of the local forms.
+        let named_host = host.rsplit('/').next().unwrap_or_default();
+        return Err(if named_host.is_empty() || host.starts_with('/') {
+            MALFORMED_DISPLAY
+        } else {
+            REMOTE_DISPLAY
+        });
     }
     let number = |digits: &str| -> Result<u16, &'static str> {
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -151,18 +158,20 @@ mod tests {
         assert_eq!(display(":1.2"), Ok("unix/:1.2".into()));
         assert_eq!(display("unix:0"), Ok("unix/:0".into()));
         assert_eq!(display("unix:10.1"), Ok("unix/:10.1".into()));
-        // A host or protocol part: reached over the network, or not one of the forms.
+        // A host part: reached over the network.
         for remote in [
             "localhost:10.0",
             "host:0",
             "tcp/host:0",
             "192.0.2.7:0",
-            "unix/:0",
+            "unix/host:0",
         ] {
             assert_eq!(display(remote), Err(REMOTE_DISPLAY), "{remote}");
         }
+        // Not one of the local forms, including a protocol without a host and a path.
         for malformed in [
-            "", "0", ":", ":x", ":0.", ":.0", ":+1", ":0.0.0", ":70000", "unix:",
+            "", "0", ":", ":x", ":0.", ":.0", ":+1", ":0.0.0", ":70000", "unix:", "unix/:0",
+            "tcp/:0", "/tmp/x:0",
         ] {
             assert_eq!(display(malformed), Err(MALFORMED_DISPLAY), "{malformed}");
         }
