@@ -388,6 +388,9 @@ Rules and limits:
 
 - Copied text comes back as plain text; formatting is lost.
 - Copied files and images are not changed. File names are not obfuscated.
+- Content that offers no plain text is not changed. That includes text that a program
+  offers only as HTML, RTF or in a legacy encoding. Programs that copy text normally offer
+  plain text as well; a program or web page that offers only a rich format is not covered.
 - For a short moment after each copy the original is on the clipboard. A clipboard manager
   with a history may record it; its history should be paused or switched off while a session
   is used. Session mode prevents accidental pasting and does not protect against other

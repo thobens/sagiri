@@ -622,6 +622,27 @@ fn x11_image_from_xclip_left_alone() {
     assert_eq!(log.trim(), "sagiri-session: session started", "{log}");
 }
 
+/// Pins a documented limit (README, session mode, "Rules and limits"): an owner that
+/// offers text only as `text/html`, with no plain-text target, holds "no text" for the
+/// session. The selection is left as it is, with its finding, and no failure is reported.
+/// If such a selection is cleared one day, this test changes with that decision.
+#[test]
+#[ignore = "needs an X server; run scripts/x11-test.sh"]
+fn rich_only_selection_is_left_alone() {
+    let html = format!("<p>{SAMPLE}</p>");
+    let session = Session::start("");
+    assert_eq!(session.send("start"), "active");
+    let _owner = Owner::xclip("text/html", html.as_bytes());
+    thread::sleep(QUIET);
+    assert_eq!(
+        xclip_out(&["-t", "text/html"]).as_deref(),
+        Some(html.as_bytes()),
+        "the HTML is no longer served"
+    );
+    let log = std::fs::read_to_string(session.log()).unwrap();
+    assert_eq!(log.trim(), "sagiri-session: session started", "{log}");
+}
+
 #[test]
 #[ignore = "needs an X server; run scripts/x11-test.sh"]
 fn x11_cli_reads_image_from_xclip_as_no_text() {

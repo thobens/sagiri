@@ -233,7 +233,7 @@ them in plain words:
 | With the key, small value spaces such as IPv4 can be enumerated | `README.md` (What is replaced, and what is not), `tickets/README.md` (Threat model) and the crate documentation of `sagiri-core` |
 | Session mode: the original is on the clipboard between a copy and its replacement, and a clipboard manager may record it | `README.md` (Session mode) |
 | Session mode is no boundary against other software on the same machine | `README.md` (Session mode) |
-| Session mode: files, images and file names are not changed; text selected but not copied is pasted unchanged by a middle click unless `primary = "watch"` | `README.md` (Session mode) |
+| Session mode: files, images and file names are not changed, nor is text that a selection offers only in a rich or legacy format (`text/html`, `text/rtf`, `COMPOUND_TEXT`, a charset other than UTF-8) with no plain-text target; text selected but not copied is pasted unchanged by a middle click unless `primary = "watch"` | `README.md` (Session mode, Rules and limits); the rich-only case is pinned by `rich_only_selection_is_left_alone` |
 | A bare hostname under a top-level domain that is also a common file extension or identifier is not detected | `README.md` (What is replaced, and what is not), with the complete list |
 | A hostname in a file name is not detected when its tail is not one the hostname rule recognises, or when it has a private suffix; the local part of an email address followed by `_` stays | `README.md` (What is replaced, and what is not), with the recognised tails |
 | The config file holds the sensitive terms in plain text | `README.md` (Configuration) |
@@ -267,8 +267,9 @@ project decides: it becomes a row of the budget, an accepted limit, or a ticket.
 - **Text that a selection offers only in a rich or legacy format** (`text/html`,
   `text/rtf`, `COMPOUND_TEXT`, a charset other than UTF-8) is left untouched in session
   mode. Whether that is an accepted limit that the README states, or such a selection is
-  cleared while a session is active, is not decided. Ticket 0050 documents it and leaves
-  the second option open.
+  cleared while a session is active, is not decided. Ticket 0050 documents it as an
+  accepted limit (README, session mode, "Rules and limits") and leaves the second option
+  open; this entry stays until clearing is decided.
 - **A program that keeps taking the selection back.** Session mode writes again whenever
   another owner holds a selection, even with the text of Sagiri's last write (G6). A
   clipboard manager or selection synchroniser that re-owns the selection after each change

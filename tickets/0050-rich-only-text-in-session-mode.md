@@ -1,7 +1,7 @@
 ---
 id: "0050"
 title: Document that text offered only in a rich or legacy format is left untouched
-status: todo
+status: done
 depends_on: ["0021"]
 ---
 
