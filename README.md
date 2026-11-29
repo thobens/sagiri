@@ -64,7 +64,10 @@ gh attestation verify sagiri-<version>-<target>.tar.gz --repo thobens/sagiri \
 - `gh attestation verify` ties the file to the release workflow and the tag: the build
   provenance of the archive must be signed by `.github/workflows/release.yml` of this
   repository, run for `refs/tags/v<version>`. Without the two flags an attestation from
-  any workflow of the repository, on any branch, would pass.
+  any workflow of the repository, on any branch, would pass. The check names the tag, not
+  a commit: if the tag is moved to another commit and the workflow runs again, the new
+  archive has a matching attestation too. Immutable releases and a ruleset that protects
+  the tags prevent that.
 
 Unpack the archive and copy `bin/*` to a directory on the `PATH`:
 
@@ -754,8 +757,9 @@ packs the release binaries that are already built into `dist/`.
 
 With the repository setting for immutable releases enabled (Settings, General, Releases),
 a published release cannot be changed or repeated: its tag and assets are fixed. A mistake
-needs a new version. Without the setting, the tag and the assets of a published release can
-be changed by anyone with write access to the repository.
+needs a new version. Without the setting, anyone with write access to the repository can
+change the assets of a published release, and its tag too unless a ruleset protects the
+tag.
 
 ## Dependency updates
 
