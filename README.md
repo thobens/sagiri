@@ -45,15 +45,26 @@ archive is for Apple silicon. On macOS `sagiri-session` only says that session m
 supported there.
 
 Download the archive for the platform and `SHA256SUMS`, then check the checksum and the
-origin. `gh release verify` checks the release attestation that GitHub records for an
-immutable release; `gh attestation verify` checks that the archive was built by this
-repository's release workflow from the tagged commit:
+origin:
 
 ```
 sha256sum -c --ignore-missing SHA256SUMS
-gh release verify v<version> --repo thobens/sagiri
-gh attestation verify sagiri-<version>-<target>.tar.gz --repo thobens/sagiri
+gh release verify-asset v<version> sagiri-<version>-<target>.tar.gz --repo thobens/sagiri
+gh attestation verify sagiri-<version>-<target>.tar.gz --repo thobens/sagiri \
+    --signer-workflow thobens/sagiri/.github/workflows/release.yml \
+    --source-ref refs/tags/v<version>
 ```
+
+- `sha256sum` guards against a damaged download and nothing more: `SHA256SUMS` comes from
+  the same place as the archive, so whoever can replace the one can replace the other.
+- `gh release verify-asset` ties the file to the release `v<version>`: it checks that the
+  digest of the file is a subject of the release attestation that GitHub records when an
+  immutable release is published. A release published without the setting for immutable
+  releases has no such attestation, and the check fails.
+- `gh attestation verify` ties the file to the release workflow and the tag: the build
+  provenance of the archive must be signed by `.github/workflows/release.yml` of this
+  repository, run for `refs/tags/v<version>`. Without the two flags an attestation from
+  any workflow of the repository, on any branch, would pass.
 
 Unpack the archive and copy `bin/*` to a directory on the `PATH`:
 
@@ -741,8 +752,10 @@ The workflow fails unless the tag is `v` followed by the workspace version and t
 commit is on `master` (`scripts/release-tag-check.sh <tag>`). `scripts/package.sh <target>`
 packs the release binaries that are already built into `dist/`.
 
-A published release cannot be changed or repeated: its tag and assets are fixed. A mistake
-needs a new version.
+With the repository setting for immutable releases enabled (Settings, General, Releases),
+a published release cannot be changed or repeated: its tag and assets are fixed. A mistake
+needs a new version. Without the setting, the tag and the assets of a published release can
+be changed by anyone with write access to the repository.
 
 ## Dependency updates
 

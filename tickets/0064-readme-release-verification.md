@@ -1,7 +1,7 @@
 ---
 id: "0064"
 title: Make the documented release verification check what the README says
-status: todo
+status: done
 depends_on: ["0035"]
 ---
 
