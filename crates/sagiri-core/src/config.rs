@@ -373,7 +373,7 @@ fn parse(src: &str, path: &Path) -> Result<Config, ConfigError> {
         // The messages of serde quote the unknown key or the offending value, so they
         // are replaced by ones built here.
         let detail = if e.message().starts_with("unknown field") {
-            unknown_key(table.get_ref(), start)
+            unknown_key(table.get_ref(), e.message(), start)
         } else if let Some((key, expected)) = start.and_then(|o| locate(table.get_ref(), o)) {
             format!("`{key}`: {expected}")
         } else {
@@ -392,44 +392,58 @@ const SESSION_KEYS: [&str; 4] = ["hotkey", "primary", "notify", "tray"];
 /// Longest unknown key that an error message repeats.
 const MAX_SHOWN_KEY_LEN: usize = 32;
 
-/// The message for an unknown key whose name starts at `offset`.
+/// The keys as serde lists them after "expected one of".
+fn key_list(keys: &[&str]) -> String {
+    keys.iter()
+        .map(|k| format!("`{k}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The message for an unknown key whose name starts at `offset`. `serde_message` is the
+/// message of serde, which quotes the key.
 ///
-/// The key is repeated only if it is short and made of ASCII letters, digits, `_` and
-/// `-`, so that a misplaced value or a control character is never printed. The expected
-/// keys come from fixed tables, never from the file.
-fn unknown_key(table: &toml::de::DeTable<'_>, offset: Option<usize>) -> String {
+/// The table is the one whose fixed key list ends `serde_message`; only that choice is
+/// taken from the message, never text. The key is repeated only if it is short and made
+/// of ASCII letters, digits, `_` and `-`, so that a misplaced value or a control
+/// character is never printed.
+fn unknown_key(
+    table: &toml::de::DeTable<'_>,
+    serde_message: &str,
+    offset: Option<usize>,
+) -> String {
     use toml::de::DeValue;
-    let key_at = |t: &toml::de::DeTable<'_>, o: usize| -> Option<String> {
+    let rule_ids: Vec<&str> = Kind::ALL.iter().map(|k| k.id()).collect();
+    let sections: [(Option<&str>, &[&str]); 3] = [
+        (None, &TOP_KEYS),
+        (Some("rules"), &rule_ids),
+        (Some("session"), &SESSION_KEYS),
+    ];
+    let Some((name, list)) = sections.iter().find_map(|(name, keys)| {
+        let list = key_list(keys);
+        serde_message
+            .ends_with(&format!("expected one of {list}"))
+            .then_some((*name, list))
+    }) else {
+        return "unknown key".to_string();
+    };
+    let section = match name {
+        None => Some(table),
+        Some(n) => match table.get(n).map(|v| v.get_ref()) {
+            Some(DeValue::Table(t)) => Some(t),
+            _ => None,
+        },
+    };
+    let key = section.zip(offset).and_then(|(t, o)| {
         t.iter()
             .find(|(k, _)| k.span().contains(&o))
             .map(|(k, _)| AsRef::<str>::as_ref(k.get_ref()).to_string())
-    };
-    let section = |name: &str| match table.get(name).map(|v| v.get_ref()) {
-        Some(DeValue::Table(t)) => offset.and_then(|o| key_at(t, o)),
-        _ => None,
-    };
-    let rule_ids: Vec<&str> = Kind::ALL.iter().map(|k| k.id()).collect();
-    let found = if let Some(k) = section("rules") {
-        Some((k, rule_ids.as_slice()))
-    } else if let Some(k) = section("session") {
-        Some((k, &SESSION_KEYS[..]))
-    } else {
-        offset
-            .and_then(|o| key_at(table, o))
-            .map(|k| (k, &TOP_KEYS[..]))
-    };
-    let Some((key, expected)) = found else {
-        return "unknown key".to_string();
-    };
-    let list = expected
-        .iter()
-        .map(|k| format!("`{k}`"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    if is_plain_key(&key) {
-        format!("unknown key `{key}`, expected one of {list}")
-    } else {
-        format!("unknown key, expected one of {list}")
+    });
+    match key {
+        Some(key) if is_plain_key(&key) => {
+            format!("unknown key `{key}`, expected one of {list}")
+        }
+        _ => format!("unknown key, expected one of {list}"),
     }
 }
 
@@ -813,6 +827,11 @@ phone = false
 
     #[test]
     fn unknown_key_is_named_when_plain() {
+        let msg = load_str("term = [\"x\"]").unwrap_err().to_string();
+        assert!(
+            msg.contains("line 1, column 1: unknown key `term`, expected one of"),
+            "{msg}"
+        );
         let msg = load_str("terms = [\"ok\"]\nterm = [\"x\"]")
             .unwrap_err()
             .to_string();
@@ -839,6 +858,43 @@ phone = false
         let plain = "a".repeat(MAX_SHOWN_KEY_LEN);
         let msg = load_str(&format!("{plain} = 1")).unwrap_err().to_string();
         assert!(msg.contains(&format!("unknown key `{plain}`")), "{msg}");
+    }
+
+    #[test]
+    fn key_lists_match_the_structs() {
+        let serde_message = |src: &str| toml::from_str::<Config>(src).unwrap_err().to_string();
+        let rule_ids: Vec<&str> = Kind::ALL.iter().map(|k| k.id()).collect();
+        for (src, keys) in [
+            ("zz = 1", &TOP_KEYS[..]),
+            ("[rules]\nzz = 1", &rule_ids[..]),
+            ("[session]\nzz = 1", &SESSION_KEYS[..]),
+        ] {
+            let msg = serde_message(src);
+            let expected = format!("expected one of {}\n", key_list(keys));
+            assert!(msg.contains(&expected), "{src}: {msg}");
+        }
+    }
+
+    #[test]
+    fn unknown_key_without_a_known_list_or_position() {
+        let src = "zz = 1";
+        let table = toml::de::DeTable::parse(src).unwrap();
+        let top = format!(
+            "unknown field `zz`, expected one of {}",
+            key_list(&TOP_KEYS)
+        );
+        // No position: the list is still given, the key is not.
+        assert_eq!(
+            unknown_key(table.get_ref(), &top, None),
+            format!("unknown key, expected one of {}", key_list(&TOP_KEYS))
+        );
+        assert_eq!(
+            unknown_key(table.get_ref(), &top, Some(0)),
+            format!("unknown key `zz`, expected one of {}", key_list(&TOP_KEYS))
+        );
+        // A list that is none of the fixed ones is not repeated.
+        let other = "unknown field `zz`, expected one of `zz`, `hush`";
+        assert_eq!(unknown_key(table.get_ref(), other, Some(0)), "unknown key");
     }
 
     #[test]
