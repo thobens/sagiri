@@ -1337,9 +1337,18 @@ tray = false
         let config = Config {
             allow: vec!["canary.acme-corp.com".into()],
             terms: vec!["CANARY-7f3a".into()],
-            ..Config::default()
+            rules: RuleToggles {
+                phone: false,
+                ..RuleToggles::default()
+            },
+            session: SessionConfig {
+                hotkey: Some("ctrl+alt+F7".into()),
+                ..SessionConfig::default()
+            },
         };
         let out = format!("{config:?}");
+        assert!(out.contains("phone: false"), "{out}");
+        assert!(out.contains("ctrl+alt+F7"), "{out}");
         assert!(!out.contains("CANARY-7f3a"), "{out}");
         assert!(!out.contains("canary.acme-corp.com"), "{out}");
         assert!(out.contains("allow: 1"), "{out}");
