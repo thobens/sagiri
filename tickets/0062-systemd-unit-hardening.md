@@ -1,7 +1,7 @@
 ---
 id: "0062"
 title: Harden the systemd user unit
-status: todo
+status: done
 depends_on: ["0033"]
 ---
 

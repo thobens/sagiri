@@ -12,7 +12,22 @@ StartLimitBurst=5
 ExecStart=@BINDIR@/sagiri-session run
 Restart=on-failure
 RestartSec=2
+# Hardening that a user manager can apply. NoNewPrivileges= lets it set the system call
+# filters below without privileges.
 NoNewPrivileges=yes
+# No core dump: a core of the process holds the key and copied text.
+LimitCORE=0
+# Unix sockets only (X server, session bus, control socket): no network at run time.
+RestrictAddressFamilies=AF_UNIX
+# System call filters: no writable and executable memory, no personality change, no
+# foreign system call ABI, no realtime scheduling, no set-user-ID or set-group-ID files.
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+# Files the process creates are private to the user.
+UMask=0077
 
 [Install]
 WantedBy=graphical-session.target

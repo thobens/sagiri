@@ -176,7 +176,10 @@ to `localhost:6000+N`: if the socket cannot be reached at the moment arboard con
 the connection that carries the clipboard text goes to whoever listens on that port. The
 window is small (the watcher has just connected over the socket, and `/tmp/.X11-unix` is
 root-owned and sticky), and closing it needs a display given to arboard without changing
-the environment. The only child processes
+the environment. Under the systemd user unit, `RestrictAddressFamilies=AF_UNIX` refuses
+every socket but a Unix one to the session process and its children, so there the TCP
+fallback fails instead of connecting; a session process started otherwise has no such
+limit. The only child processes
 are `sagiri-cli --hold <selection>` (text through a pipe) and `notify-send` with fixed
 arguments. The control socket carries one of five command words, and the answer is
 `active`, `inactive` or `error` with a fixed reason. The socket is bound only in a
@@ -259,7 +262,7 @@ them in plain words:
 | A config file with terms that group or others can access is used, not refused, so that dotfiles set-ups keep working; one line on stderr names the file and asks for mode 0600, nothing from the file | `README.md` (Configuration); pinned by `readable_config_with_terms_warns`, `private_config_with_terms_is_silent` and `readable_config_without_terms_is_silent` |
 | An unknown config key of at most 32 ASCII letters, digits, `_` and `-` is repeated in the error message, so that a typo such as `term` can be found; a value typed in key position that has this form is printed too. Any other unknown key is not repeated, and line and column find it | this file; pinned by `unknown_key_is_named_when_plain` and `unknown_key_is_hidden_when_not_plain` |
 | In the TUI the original is visible on screen | by design: it is the review screen |
-| Pasted text in memory is not zeroized, and may reach swap or a core dump | not documented; hardening only (out-of-scope adversary) |
+| Pasted text in memory is not zeroized, and may reach swap or a core dump | not documented; hardening only (out-of-scope adversary). The systemd user unit sets `LimitCORE=0`; `README.md` (Starting with systemd) says so and names `ulimit -c 0` for a session process started otherwise |
 | Kinds on the backlog are not replaced: MAC addresses, secrets and tokens, national phone formats, national identifiers, person names, UUIDs | `README.md` (What is replaced, and what is not) and `tickets/README.md` (Backlog) |
 | A hostname under a suffix whose status in the public suffix list changed may get a different replacement after an update | `README.md` (What is replaced, and what is not: What each kind keeps; Dependency updates) and this file (G8) |
 
@@ -339,7 +342,9 @@ project decides: it becomes a row of the budget, an accepted limit, or a ticket.
   states the miss.
 - **A6 and core dumps.** The adversary table lists a core dump among the diagnostics; the
   accepted limits call a core dump of pasted text hardening for an out-of-scope
-  adversary. Ticket 0062 (`LimitCORE=0` in the unit) covers session mode either way.
+  adversary. The systemd user unit sets `LimitCORE=0` (ticket 0062), which covers session
+  mode started by systemd either way; `sagiri`, `sagiri-cli` and a session process started
+  otherwise do not limit core dumps themselves.
 
 ## Constraints on fixes
 

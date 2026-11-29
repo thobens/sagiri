@@ -492,7 +492,9 @@ off, like the hotkey.
 
 On Linux, `make install` and the Arch package install the systemd user unit
 `sagiri-session.service`. It runs `sagiri-session run` with the defaults, restarts it after
-a failure and stops it at logout.
+a failure and stops it at logout. The unit switches core dumps off and allows only Unix
+sockets. A session process started from the window manager config has neither;
+`ulimit -c 0` in its start line is the equivalent for core dumps.
 
 The Linux archive of a release contains the unit as
 `lib/systemd/user/sagiri-session.service`, with `ExecStart=/usr/local/bin/sagiri-session run`.
