@@ -145,9 +145,10 @@ without bracketed paste deliver a paste as key presses that trigger key bindings
 The secret key is stored in `$XDG_DATA_HOME/sagiri/key` (default
 `~/.local/share/sagiri/key`) and is created on first use with mode 0600. `--key-file <PATH>`
 or the `SAGIRI_KEY_FILE` environment variable selects another file; the flag wins.
-An `XDG_DATA_HOME` or `HOME` that is unset, empty or relative is ignored, so the key is
-never created below the current directory. If neither is usable and no other file is
-selected, Sagiri exits with an error.
+An `XDG_DATA_HOME` that is unset, empty or relative is ignored and the default below
+`HOME` is used. A `HOME` that is unset, empty or relative is not used either: then, unless
+another file is selected, Sagiri exits with an error. The key is never created below the
+current directory.
 Deleting the key file changes all replacements. Keep it private.
 
 The key file also records the scheme of the key: the version of the derivation that turns

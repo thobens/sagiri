@@ -1003,6 +1003,17 @@ phone = false
     }
 
     #[test]
+    fn relative_home_gives_no_config_file() {
+        for pairs in [
+            vec![("HOME", "relhome")],
+            vec![("HOME", "relhome"), ("XDG_CONFIG_HOME", "relative/dir")],
+        ] {
+            let env = env_of(&pairs);
+            assert_eq!(resolve_path(None, &env).unwrap(), None, "{pairs:?}");
+        }
+    }
+
+    #[test]
     fn allowlist_table() {
         let list = |e: &[&str]| {
             Allowlist::new(&e.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()

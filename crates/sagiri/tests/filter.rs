@@ -106,7 +106,9 @@ fn relative_home_creates_no_key() {
         .get_output()
         .clone();
     assert!(out.stdout.is_empty());
-    assert!(!String::from_utf8_lossy(&out.stderr).contains("198.51.100.7"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("HOME"), "{stderr}");
+    assert!(!stderr.contains("198.51.100.7"));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
