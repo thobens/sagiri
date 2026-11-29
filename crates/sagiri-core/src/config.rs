@@ -98,7 +98,10 @@ impl ConfigError {
 ///
 /// [`Config::default`] is the configuration without a file: no allowlist, no terms,
 /// every rule on.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+///
+/// `Debug` shows the number of `allow` entries and of `terms`, never the entries
+/// themselves, and `rules` and `session` as they are.
+#[derive(Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
     /// Values that are never replaced.
@@ -109,6 +112,18 @@ pub struct Config {
     pub rules: RuleToggles,
     /// Settings read by `sagiri-session` only.
     pub session: SessionConfig,
+}
+
+// Never prints allow entries or terms.
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("allow", &self.allow.len())
+            .field("terms", &self.terms.len())
+            .field("rules", &self.rules)
+            .field("session", &self.session)
+            .finish()
+    }
 }
 
 /// Settings of session mode. Other binaries ignore them.
@@ -1315,5 +1330,19 @@ tray = false
                 "{src}"
             );
         }
+    }
+
+    #[test]
+    fn config_debug_hides_entries() {
+        let config = Config {
+            allow: vec!["canary.acme-corp.com".into()],
+            terms: vec!["CANARY-7f3a".into()],
+            ..Config::default()
+        };
+        let out = format!("{config:?}");
+        assert!(!out.contains("CANARY-7f3a"), "{out}");
+        assert!(!out.contains("canary.acme-corp.com"), "{out}");
+        assert!(out.contains("allow: 1"), "{out}");
+        assert!(out.contains("terms: 1"), "{out}");
     }
 }

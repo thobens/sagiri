@@ -1,7 +1,7 @@
 ---
 id: "0058"
 title: Hand-written Debug for Config and for the paste action
-status: todo
+status: done
 depends_on: ["0011", "0012"]
 ---
 

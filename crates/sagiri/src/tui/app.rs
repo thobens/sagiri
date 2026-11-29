@@ -1,6 +1,7 @@
 //! Application state. No terminal or clipboard code lives here.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::ops::Range;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -17,7 +18,11 @@ const DEFAULT_WIDTH: usize = 40;
 /// Columns moved by one press of a horizontal scroll key.
 const H_STEP: usize = 4;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a key press or a paste asks the app to do.
+///
+/// `Debug` shows the number of bytes of a `Paste`, never the text, and the name of every
+/// other variant.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Action {
     /// Replace the text (terminal paste).
     Paste(String),
@@ -43,6 +48,32 @@ pub enum Action {
     ScrollLeft,
     ScrollRight,
     Quit,
+}
+
+// Never prints the pasted text.
+impl fmt::Debug for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Action::Paste(s) => return write!(f, "Paste({} bytes)", s.len()),
+            Action::PasteClipboard => "PasteClipboard",
+            Action::Copy => "Copy",
+            Action::Clear => "Clear",
+            Action::FocusNext => "FocusNext",
+            Action::ToggleEntry => "ToggleEntry",
+            Action::ToggleKind => "ToggleKind",
+            Action::EnableAll => "EnableAll",
+            Action::ScrollUp => "ScrollUp",
+            Action::ScrollDown => "ScrollDown",
+            Action::PageUp => "PageUp",
+            Action::PageDown => "PageDown",
+            Action::Top => "Top",
+            Action::Bottom => "Bottom",
+            Action::ScrollLeft => "ScrollLeft",
+            Action::ScrollRight => "ScrollRight",
+            Action::Quit => "Quit",
+        };
+        f.write_str(name)
+    }
 }
 
 /// Which area gets the arrow keys.
@@ -1105,5 +1136,13 @@ pub(super) mod tests {
         paste(&mut app, A);
         app.update(Action::ToggleEntry);
         assert_eq!(app.status_counts(), (1, 0));
+    }
+
+    #[test]
+    fn paste_action_debug_hides_text() {
+        let out = format!("{:?}", Action::Paste("CANARY-7f3a".into()));
+        assert!(!out.contains("CANARY"), "{out}");
+        assert_eq!(out, "Paste(11 bytes)");
+        assert_eq!(format!("{:?}", Action::Quit), "Quit");
     }
 }
