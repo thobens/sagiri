@@ -4,16 +4,9 @@ use std::path::Path;
 use assert_cmd::Command;
 use tempfile::TempDir;
 
-/// A command that sees no real key or config: everything points into `home`.
-fn sagiri(home: &Path) -> Command {
-    let mut cmd = Command::cargo_bin("sagiri").unwrap();
-    cmd.env_remove("SAGIRI_CONFIG")
-        .env("SAGIRI_KEY_FILE", home.join("key"))
-        .env("HOME", home)
-        .env("XDG_DATA_HOME", home.join("data"))
-        .env("XDG_CONFIG_HOME", home.join("config"));
-    cmd
-}
+#[path = "helpers/config.rs"]
+mod helper;
+use helper::sagiri;
 
 fn out(cmd: &mut Command, input: &str) -> String {
     let o = cmd

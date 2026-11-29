@@ -2,19 +2,11 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use assert_cmd::Command;
 use tempfile::TempDir;
 
-/// A command that never sees the real environment: every variable that could locate the
-/// real key is replaced by a path inside `home`.
-fn sagiri(home: &Path) -> Command {
-    let mut cmd = Command::cargo_bin("sagiri").unwrap();
-    cmd.env_remove("SAGIRI_KEY_FILE")
-        .env("HOME", home)
-        .env("XDG_DATA_HOME", home.join("data"))
-        .env("XDG_CONFIG_HOME", home.join("config"));
-    cmd
-}
+#[path = "helpers/filter.rs"]
+mod helper;
+use helper::sagiri;
 
 fn run(home: &Path, key: &Path, input: &[u8]) -> Vec<u8> {
     sagiri(home)

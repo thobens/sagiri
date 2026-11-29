@@ -6,7 +6,6 @@ use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
-use assert_cmd::Command;
 use predicates::str::contains;
 use tempfile::TempDir;
 
@@ -18,20 +17,9 @@ const OUT_V1: &str = "gateway 10.154.112.225 is down\n";
 /// The golden vector of 10.1.2.3 under `sagiri/v2` (`golden_v2.rs`).
 const OUT_V2: &str = "gateway 10.158.50.105 is down\n";
 
-/// A command that never sees the real environment: key, config and runtime locations
-/// point into `home`, and no display is reachable.
-fn command(bin: &str, home: &Path) -> Command {
-    let mut cmd = Command::cargo_bin(bin).unwrap();
-    cmd.env_remove("SAGIRI_KEY_FILE")
-        .env_remove("SAGIRI_CONFIG")
-        .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY")
-        .env("HOME", home)
-        .env("XDG_DATA_HOME", home.join("data"))
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_RUNTIME_DIR", home.join("run"));
-    cmd
-}
+#[path = "helpers/scheme.rs"]
+mod helper;
+use helper::command;
 
 fn write_private(path: &Path, content: &str) {
     OpenOptions::new()
