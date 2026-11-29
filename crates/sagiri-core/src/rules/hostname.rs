@@ -1082,6 +1082,57 @@ mod tests {
         let out = map_v2("ec2-127-0-0-1.compute-1.amazonaws.com");
         assert!(out.ends_with("-127-0-0-1.compute-1.amazonaws.com"), "{out}");
         assert!(!out.starts_with("ec2-"), "{out}");
+        // An address that an exact or network allow entry covers stays as written; the
+        // rest of its label is still replaced and the label is not part of the suffix.
+        for entry in ["198.51.100.7", "198.51.100.0/24"] {
+            let out = map_v2_allowing(&[entry], name);
+            let (first, rest) = out.split_once('.').unwrap();
+            assert!(first.ends_with("-198-51-100-7"), "{entry}: {out}");
+            assert!(!first.starts_with("ec2-"), "{entry}: {out}");
+            assert_eq!(rest, "compute-1.amazonaws.com", "{entry}: {out}");
+        }
+        // Exception entries (`!city.kawasaki.jp`, `!www.ck`) are no suffix: the address
+        // label below them is mapped as below any registrable name.
+        for (name, kept) in [
+            ("ip-192-0-2-1.city.kawasaki.jp", ".kawasaki.jp"),
+            ("ip-192-0-2-1.www.ck", ".ck"),
+        ] {
+            let out = map_v2(name);
+            assert_eq!(read_back(&out), mapped_v2("192.0.2.1"), "{name} -> {out}");
+            let (_, rest) = out.split_once('.').unwrap();
+            let parent = name.split_once('.').unwrap().1;
+            assert_eq!(rest, map_v2(parent), "{name} -> {out}");
+            assert!(rest.ends_with(kept) && rest != parent, "{name} -> {out}");
+        }
+    }
+
+    /// The host of a URL, the domain of an email address and a query value that is such a
+    /// name get the mapping of the name on its own.
+    #[test]
+    fn address_under_wildcard_suffix_in_url_email_and_query() {
+        let key = key_v2();
+        let e = Engine::new(Pseudonymizer::new(&key), crate::rules::default_rules());
+        let name = "ec2-203-0-113-9.kawasaki.jp";
+        let fake = map_v2(name);
+        assert!(
+            fake.ends_with(".kawasaki.jp") && !fake.starts_with("ec2-"),
+            "{fake}"
+        );
+        assert_eq!(
+            e.obfuscate(&format!("https://{name}:8080/health")),
+            format!("https://{fake}:8080/health")
+        );
+        let mail = e.obfuscate(&format!("ops@{name}"));
+        assert!(mail.ends_with(&format!("@{fake}")), "{mail}");
+        // A query value that is such a name was mimicked as a whole while the name was only
+        // a suffix; now it is replaced as a hostname and keeps the suffix to its right.
+        let url = e.obfuscate(&format!("https://www.acme-corp.com/x?id={name}"));
+        assert!(url.ends_with(&format!("?id={fake}")), "{url}");
+        // A query value that is only a suffix is still mimicked as a whole.
+        let url = e.obfuscate("https://www.acme-corp.com/x?id=web.kawasaki.jp");
+        let value = url.split_once("?id=").unwrap().1;
+        assert!(!value.ends_with(".kawasaki.jp"), "{url}");
+        assert_eq!(value.len(), "web.kawasaki.jp".len(), "{url}");
     }
 
     /// Under `sagiri/v1`, and without the IPv4 rule, a name that is only a wildcard suffix
