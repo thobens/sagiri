@@ -721,18 +721,25 @@ mod tests {
         pseudonymize_v4(addr.parse().unwrap(), &Pseudonymizer::new(&key_v2()))
     }
 
-    /// The address written in `name` in one of the three notations.
+    /// The address written in `name` in one of the three notations, read without the
+    /// parser under test: the output writes octets in canonical form, which the strict
+    /// parser of the standard library reads.
     fn read_back_or_none(name: &str) -> Option<Ipv4Addr> {
         let labels: Vec<&str> = name.split('.').collect();
-        if name.ends_with(".in-addr.arpa") {
-            let mut octets = labels.get(..4).and_then(parse_octets)?;
+        let strict = |parts: &[&str]| parts.join(".").parse::<Ipv4Addr>().ok();
+        if name.ends_with(".in-addr.arpa")
+            && labels.len() == 6
+            && let Some(addr) = strict(&labels[..4])
+        {
+            let mut octets = addr.octets();
             octets.reverse();
             return Some(Ipv4Addr::from(octets));
         }
-        if let Some(octets) = labels.get(..4).and_then(parse_octets) {
-            return Some(Ipv4Addr::from(octets));
+        if let Some(addr) = labels.get(..4).and_then(strict) {
+            return Some(addr);
         }
-        dashed_address(labels[0]).map(|(_, o)| Ipv4Addr::from(o))
+        let parts: Vec<&str> = labels[0].split('-').collect();
+        parts.windows(4).find_map(strict)
     }
 
     fn read_back(name: &str) -> Ipv4Addr {
@@ -786,6 +793,35 @@ mod tests {
             map_v2("IP-10-20-30-40.EC2.Internal.").to_ascii_lowercase(),
             format!("{out}.")
         );
+    }
+
+    /// Literal outputs under the test key, independent of any parser: the address
+    /// `10.20.30.40` maps to `10.93.8.18` (golden vector of `sagiri/v2`).
+    #[test]
+    fn address_in_name_literal_outputs() {
+        assert_eq!(mapped_v2("10.20.30.40"), Ipv4Addr::new(10, 93, 8, 18));
+        for (name, want) in [
+            ("10.20.30.40.nip.io", "10.93.8.18.imu.io"),
+            ("010.020.030.040.nip.io", "10.93.8.18.imu.io"),
+            ("40.30.20.10.in-addr.arpa", "18.8.93.10.in-addr.arpa"),
+            ("ip-10-20-30-40.ec2.internal", "ug-10-93-8-18.er7.internal"),
+            (
+                "IP-10-20-30-40.EC2.Internal.",
+                "UG-10-93-8-18.ER7.Internal.",
+            ),
+        ] {
+            assert_eq!(map_v2(name), want, "{name}");
+        }
+    }
+
+    /// Four labels before `in-addr.arpa` that are no address: the leading four labels are
+    /// read as the address, and the other labels are replaced as ordinary labels.
+    #[test]
+    fn in_addr_arpa_without_reversed_address_falls_back_to_leading_labels() {
+        let out = map_v2("10.20.30.40.x.in-addr.arpa");
+        assert_eq!(out, "10.93.8.18.d.in-addr.arpa");
+        let p = Pseudonymizer::new(&key_v2());
+        assert_eq!(p.mimic("hostname", b"x.in-addr.arpa", "x"), "d");
     }
 
     #[test]
