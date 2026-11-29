@@ -104,7 +104,7 @@ from content and follow it to where it is printed or dropped.
 
 | Source | What its message can hold |
 |---|---|
-| `toml` | A snippet of the file around the error. The config file holds `terms`. `config.rs` takes only `message()` and a position, and rewrites the rest: check that it still does, and that `message()` itself cannot quote a value (it names keys; `unknown field` names the field the user typed) |
+| `toml` | A snippet of the file around the error. The config file holds `terms`. `config.rs` takes only `message()` and a position, and rewrites the rest: check that it still does, and that `message()` itself cannot quote a value (it names keys). The `unknown field` message of serde quotes the key as typed and is never printed: `config.rs` builds its own, which repeats the key only if it has at most 32 ASCII letters, digits, `_` and `-`, and otherwise relies on line and column; the list of expected keys comes from fixed tables. Check that it still does |
 | `regex` | The pattern. `TermRule` builds patterns from terms and maps the build error to a fixed text: check that it still does |
 | `String::from_utf8` | `FromUtf8Error` holds the bytes in `Debug`; its `Display` does not |
 | `clap` | Echoes an invalid argument. Arguments are flags and paths, never content: check that no flag takes content as its value |

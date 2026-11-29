@@ -904,6 +904,11 @@ phone = false
             ("\"\\u001b[31mHUSH\" = 1".to_string(), "HUSH", 1),
             ("\"Hüsh\" = 1".to_string(), "üsh", 1),
             (format!("{} = 1", "Hush".repeat(10)), "Hush", 1),
+            (
+                format!("Hush{} = 1", "z".repeat(MAX_SHOWN_KEY_LEN - 3)),
+                "Hush",
+                1,
+            ),
             ("[rules]\n\"Hush Corp\" = true".to_string(), "Hush", 2),
             ("[session]\n\"Hush Corp\" = true".to_string(), "Hush", 2),
         ];
