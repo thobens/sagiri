@@ -56,6 +56,26 @@ pub trait SelectionClipboard {
     fn owner(&mut self, _selection: Selection) -> Option<Owner> {
         None
     }
+    /// A fingerprint of everything the selection offers besides its text: every target
+    /// with its data, except the plain-text targets and the targets that describe the
+    /// selection (`TARGETS`, `TIMESTAMP`, ...). The default cannot read it.
+    fn rich(&mut self, _selection: Selection) -> Rich {
+        Rich::Unknown
+    }
+}
+
+/// The fingerprint of the rich data of a selection, from `SelectionClipboard::rich`.
+///
+/// A keyed hash, random per process, kept in memory only. No `Debug`: it is derived
+/// from clipboard content.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Rich {
+    /// Equal fingerprints mean the same targets with the same data, as far as a 64-bit
+    /// hash can tell.
+    Known(u64),
+    /// The rich data could not be read: no X11, a failed or refused request, a time-out,
+    /// an incremental or too large transfer.
+    Unknown,
 }
 
 /// The owner of a selection: on X11 the window that holds it. It names a window, never
@@ -210,6 +230,13 @@ impl SelectionClipboard for SystemClipboard {
         platform::check(selection).ok()?;
         platform::owner(selection)
     }
+
+    fn rich(&mut self, selection: Selection) -> Rich {
+        if platform::check(selection).is_err() {
+            return Rich::Unknown;
+        }
+        platform::rich(selection)
+    }
 }
 
 /// The selection-specific arboard calls. The `cfg` is the one under which arboard exports
@@ -219,7 +246,7 @@ impl SelectionClipboard for SystemClipboard {
     not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
 ))]
 mod platform {
-    use super::{Offer, Owner, Selection};
+    use super::{Offer, Owner, Rich, Selection};
     use arboard::{ClearExtLinux, Clipboard, Error, GetExtLinux, LinuxClipboardKind, SetExtLinux};
     use std::path::PathBuf;
 
@@ -261,6 +288,17 @@ mod platform {
         None
     }
 
+    /// Asks the owner over X11. Only on Linux, where `x11rb` is a dependency.
+    #[cfg(target_os = "linux")]
+    pub fn rich(selection: Selection) -> Rich {
+        super::targets::rich(selection)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn rich(_selection: Selection) -> Rich {
+        Rich::Unknown
+    }
+
     pub fn text(cb: &mut Clipboard, selection: Selection) -> Result<String, Error> {
         cb.get().clipboard(kind(selection)).text()
     }
@@ -289,7 +327,7 @@ mod platform {
     not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
 )))]
 mod platform {
-    use super::{Offer, Owned, Owner, Selection};
+    use super::{Offer, Owned, Owner, Rich, Selection};
     use arboard::{Clipboard, Error};
     use std::path::PathBuf;
 
@@ -314,6 +352,11 @@ mod platform {
     /// No query for the owner here.
     pub fn owner(_selection: Selection) -> Option<Owner> {
         None
+    }
+
+    /// No query for the targets here.
+    pub fn rich(_selection: Selection) -> Rich {
+        Rich::Unknown
     }
 
     pub fn text(cb: &mut Clipboard, _selection: Selection) -> Result<String, Error> {
@@ -342,7 +385,7 @@ pub use fake::{FakeClipboard, FakeSelections};
 
 #[cfg(test)]
 mod fake {
-    use super::{Clipboard, Content, Owner, Selection, SelectionClipboard};
+    use super::{Clipboard, Content, Owner, Rich, Selection, SelectionClipboard};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -407,6 +450,8 @@ mod fake {
     /// The state of one selection in `FakeSelections`.
     struct Slot {
         content: Content,
+        /// What `rich` reports; `Rich::Known(0)` at the start, as for plain text only.
+        rich: Rich,
         /// `None` at the start and after a clear.
         owner: Option<Owner>,
         fail_read: bool,
@@ -426,6 +471,7 @@ mod fake {
         fn default() -> Self {
             Self {
                 content: Content::Other,
+                rich: Rich::Known(0),
                 owner: None,
                 fail_read: false,
                 fail_write: false,
@@ -482,6 +528,10 @@ mod fake {
             let mut slots = self.0.borrow_mut();
             slots.slot(selection).content = content;
             slots.take_over(selection);
+        }
+        /// Sets what `rich` reports for `selection` from now on.
+        pub fn set_rich(&self, selection: Selection, rich: Rich) {
+            self.with(selection, |s| s.rich = rich);
         }
         pub fn get(&self, selection: Selection) -> Content {
             self.with(selection, |s| s.content.clone())
@@ -576,6 +626,9 @@ mod fake {
                 return None;
             }
             slots.slot(selection).owner
+        }
+        fn rich(&mut self, selection: Selection) -> Rich {
+            self.with(selection, |s| s.rich)
         }
     }
 }

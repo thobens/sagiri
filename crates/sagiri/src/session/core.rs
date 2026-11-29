@@ -5,13 +5,15 @@
 //! Nothing here prints or logs, and no type here has a `Debug` that could show clipboard
 //! text.
 
+use std::hash::{BuildHasher as _, RandomState};
+use std::sync::LazyLock;
 use std::sync::mpsc::{Receiver, Sender};
 
 use sagiri_core::config::PrimaryMode;
 use sagiri_core::engine::Engine;
 
 use super::notify::{Notice, Notifier};
-use crate::clipboard::{Content, Owner, Selection, SelectionClipboard};
+use crate::clipboard::{Content, Owner, Rich, Selection, SelectionClipboard};
 
 /// A request from the control socket.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -50,7 +52,7 @@ pub enum Outcome {
     /// The text is what this session last wrote to the selection, and the selection is
     /// still held by the owner it had right after that write. Where the owner cannot be
     /// determined, the text alone decides. Also a recent output that other owners have
-    /// offered back `MAX_TAKEOVERS` times since the last text that was not an output.
+    /// offered back `MAX_TAKEOVERS` times in a row with the same rich data.
     Own,
     /// Files or other content without text; nothing was written.
     Skipped,
@@ -69,17 +71,29 @@ pub enum Exit {
 /// How many outputs per selection count as Sagiri's own, whoever offers them.
 const RECENT_OUTPUTS: usize = 4;
 
-/// How often another owner may offer one of Sagiri's recent outputs back before the
-/// session stops writing it again. See `Session::on_change`.
+/// How often another owner may offer one of Sagiri's recent outputs back with the same
+/// rich data before the session stops writing it again. See `Session::on_change`.
 const MAX_TAKEOVERS: u32 = 3;
+
+/// The key of `text_hash`, random per process.
+static TEXT_HASH: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
+/// A keyed hash of a text the session read, so that the next text can be compared with it
+/// without keeping the text, which may be an original.
+fn text_hash(text: &str) -> u64 {
+    TEXT_HASH.hash_one(text)
+}
 
 /// One recent output of this session to a selection.
 struct Output {
     /// Sagiri's own output, never an original. It lives in memory only.
     text: String,
-    /// How often another owner offered this text back and the session wrote it again,
-    /// since the last text that was not an output.
+    /// How often in a row another owner offered this text back with the same rich data
+    /// and the session wrote it again.
     takeovers: u32,
+    /// The fingerprint of the rich data of the last such offer; `None` before the first
+    /// one and where it could not be read.
+    rich: Option<u64>,
 }
 
 /// The recent writes of this session to one selection.
@@ -89,6 +103,8 @@ struct History {
     outputs: std::collections::VecDeque<Output>,
     /// Who owned the selection right after the last write; `None` if that was not known.
     owner: Option<Owner>,
+    /// `text_hash` of the last text read from the selection.
+    seen: Option<u64>,
 }
 
 impl History {
@@ -100,20 +116,34 @@ impl History {
         self.outputs.iter().find(|o| o.text == text)
     }
 
+    /// Notes that `text` was read. A text other than the last one read resets the counts.
+    fn see(&mut self, text: &str) {
+        let hash = text_hash(text);
+        if self.seen != Some(hash) {
+            self.reset_takeovers();
+        }
+        self.seen = Some(hash);
+    }
+
     /// Records a write of `text` with the owner it left. An equal older entry is
     /// replaced, so every text appears once.
-    fn record(&mut self, text: String, takeovers: u32, owner: Option<Owner>) {
+    fn record(&mut self, text: String, takeovers: u32, rich: Option<u64>, owner: Option<Owner>) {
         self.outputs.retain(|o| o.text != text);
         if self.outputs.len() == RECENT_OUTPUTS {
             self.outputs.pop_front();
         }
-        self.outputs.push_back(Output { text, takeovers });
+        self.outputs.push_back(Output {
+            text,
+            takeovers,
+            rich,
+        });
         self.owner = owner;
     }
 
     fn reset_takeovers(&mut self) {
         for output in &mut self.outputs {
             output.takeovers = 0;
+            output.rich = None;
         }
     }
 }
@@ -201,9 +231,12 @@ impl Session {
     /// survive, and it is not obfuscated a second time, so that it does not drift into
     /// the replacement of the replacement. A program that takes the selection back after
     /// every change of owner would make that go on without end; therefore each output is
-    /// written again at most `MAX_TAKEOVERS` (3) times, after that it counts as own and
-    /// the other program's offer, with its formats, stays. A text that is not an output
-    /// resets the counts.
+    /// written again at most `MAX_TAKEOVERS` (3) times in a row for offers with the same
+    /// rich data, after that it counts as own and the other program's offer, with its
+    /// formats, stays. An offer whose rich data differs from the last one seen for that
+    /// output, or whose rich data cannot be read, is a new copy and starts the count
+    /// again, so a new link with the same label is always cleaned. A text other than the
+    /// last one read from `selection` resets all counts.
     pub fn on_change(&mut self, selection: Selection) -> Outcome {
         if !self.active {
             return Outcome::Inactive;
@@ -213,27 +246,32 @@ impl Session {
             Ok(Content::Files | Content::Other) => return Outcome::Skipped,
             Err(_) => return self.fail(selection),
         };
+        self.last_written.slot(selection).see(&text);
         if self.is_own(selection, &text) {
             return Outcome::Own;
         }
         let history = self.last_written.slot(selection);
-        let (out, takeovers, new_text) = match history.find(&text) {
-            Some(output) if output.takeovers >= MAX_TAKEOVERS => return Outcome::Own,
+        let (out, takeovers, rich, new_text) = match history.find(&text) {
             Some(output) => {
-                let takeovers = output.takeovers + 1;
-                (text, takeovers, false)
+                let rich = match self.clipboard.rich(selection) {
+                    Rich::Known(hash) => Some(hash),
+                    Rich::Unknown => None,
+                };
+                let same = rich.is_some() && rich == output.rich;
+                if same && output.takeovers >= MAX_TAKEOVERS {
+                    return Outcome::Own;
+                }
+                let takeovers = if same { output.takeovers + 1 } else { 1 };
+                (text, takeovers, rich, false)
             }
-            None => {
-                history.reset_takeovers();
-                (self.engine.obfuscate(&text), 0, true)
-            }
+            None => (self.engine.obfuscate(&text), 0, None, true),
         };
         let before = self.clipboard.owner(selection);
         if self.clipboard.write_text(selection, &out).is_err() {
             return self.fail(selection);
         }
         // The owner is read right after the write, before anything else happens.
-        self.remember(selection, out.clone(), takeovers, before);
+        self.remember(selection, out.clone(), (takeovers, rich), before);
         if new_text && selection == Selection::Clipboard && self.primary == PrimaryMode::Mirror {
             self.mirror(&out);
         }
@@ -269,7 +307,7 @@ impl Session {
         &mut self,
         selection: Selection,
         out: String,
-        takeovers: u32,
+        (takeovers, rich): (u32, Option<u64>),
         before: Option<Owner>,
     ) {
         let owner = self
@@ -278,7 +316,7 @@ impl Session {
             .filter(|&o| Some(o) != before);
         self.last_written
             .slot(selection)
-            .record(out, takeovers, owner);
+            .record(out, takeovers, rich, owner);
     }
 
     /// Writes the clipboard's new text to PRIMARY too. A failure is reported but does not
@@ -286,7 +324,7 @@ impl Session {
     fn mirror(&mut self, out: &str) {
         let before = self.clipboard.owner(Selection::Primary);
         if self.clipboard.write_text(Selection::Primary, out).is_ok() {
-            self.remember(Selection::Primary, out.to_string(), 0, before);
+            self.remember(Selection::Primary, out.to_string(), (0, None), before);
         } else {
             self.notifier.notify(Notice::PrimaryNotUpdated);
         }
@@ -363,7 +401,7 @@ pub fn run_loop(session: &mut Session, events: &Receiver<Event>) -> Exit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clipboard::FakeSelections;
+    use crate::clipboard::{FakeSelections, Rich};
     use crate::session::notify::FakeNotifier;
     use Selection::{Clipboard as Clip, Primary};
     use sagiri_core::key::Key;
@@ -623,6 +661,97 @@ mod tests {
         assert_eq!(s.on_change(Clip), Outcome::Replaced);
         sel.set(Clip, text(&out));
         assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        assert_eq!(sel.get(Clip), text(&out));
+    }
+
+    /// Brings `out`, already written once, to the bound with offers by another owner
+    /// whose rich data is `rich`, and checks that the next such offer is own.
+    fn reach_bound(s: &mut Session, sel: &FakeSelections, out: &str, rich: Rich) {
+        sel.set_rich(Clip, rich);
+        for round in 0..MAX_TAKEOVERS {
+            sel.set(Clip, text(out));
+            assert_eq!(s.on_change(Clip), Outcome::Replaced, "round {round}");
+        }
+        sel.set(Clip, text(out));
+        assert_eq!(s.on_change(Clip), Outcome::Own);
+    }
+
+    /// Text without a finding is an output too, and reaches the bound like any other.
+    #[test]
+    fn output_without_finding_reaches_bound() {
+        let (mut s, sel, _) = active();
+        let plain = "nothing to see";
+        sel.set(Clip, text(plain));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        reach_bound(&mut s, &sel, plain, Rich::Known(7));
+        assert_eq!(sel.writes(Clip), BOUND);
+    }
+
+    /// Another text resets the counts, also when it is another recent output.
+    #[test]
+    fn different_text_resets_the_counts() {
+        let (mut s, sel, _) = active();
+        let first = obfuscated(SAMPLE);
+        let second = obfuscated("mail 192.0.2.7 now");
+        sel.set(Clip, text("mail 192.0.2.7 now"));
+        s.on_change(Clip);
+        sel.set(Clip, text(SAMPLE));
+        s.on_change(Clip);
+        reach_bound(&mut s, &sel, &first, Rich::Known(7));
+        // Another recent output, offered back by another program.
+        sel.set(Clip, text(&second));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        assert_eq!(sel.get(Clip), text(&second));
+        // The first output is taken over again, up to the bound.
+        reach_bound(&mut s, &sel, &first, Rich::Known(7));
+    }
+
+    /// A copy-back with other rich data is a new copy, such as a new link with the same
+    /// label: it is always written again, never left with its formats.
+    #[test]
+    fn different_rich_data_resets_the_count() {
+        let (mut s, sel, _) = active();
+        let plain = "Dashboard";
+        sel.set(Clip, text(plain));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        for link in 0..10 {
+            sel.set_rich(Clip, Rich::Known(100 + link));
+            sel.set(Clip, text(plain));
+            assert_eq!(s.on_change(Clip), Outcome::Replaced, "link {link}");
+        }
+        assert_eq!(sel.writes(Clip), 11);
+        // Back to one that was seen before, but not the last one: a new copy too.
+        sel.set_rich(Clip, Rich::Known(100));
+        sel.set(Clip, text(plain));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+    }
+
+    /// The same rich data offered back again and again reaches the bound.
+    #[test]
+    fn identical_rich_data_reaches_bound() {
+        let (mut s, sel, _) = active();
+        let out = obfuscated(SAMPLE);
+        sel.set(Clip, text(SAMPLE));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        reach_bound(&mut s, &sel, &out, Rich::Known(42));
+        assert_eq!(sel.writes(Clip), BOUND);
+        // New rich data for the same output starts the count again.
+        reach_bound(&mut s, &sel, &out, Rich::Known(43));
+        assert_eq!(sel.writes(Clip), 2 * BOUND - 1);
+    }
+
+    /// Rich data that cannot be read counts as different: the copy is always cleaned.
+    #[test]
+    fn unknown_rich_data_counts_as_different() {
+        let (mut s, sel, _) = active();
+        let out = obfuscated(SAMPLE);
+        sel.set(Clip, text(SAMPLE));
+        assert_eq!(s.on_change(Clip), Outcome::Replaced);
+        sel.set_rich(Clip, Rich::Unknown);
+        for round in 0..10 {
+            sel.set(Clip, text(&out));
+            assert_eq!(s.on_change(Clip), Outcome::Replaced, "round {round}");
+        }
         assert_eq!(sel.get(Clip), text(&out));
     }
 

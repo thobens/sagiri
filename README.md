@@ -433,15 +433,24 @@ Rules and limits:
 - Copying a part of an already obfuscated text obfuscates that part again. Copying one of
   the last four texts that the session wrote to the clipboard, as a whole, leaves the text
   as it is; the session writes it again as plain text, so that the formatting of the
-  program it was copied from is dropped.
+  program it was copied from is dropped. A text without anything to replace counts too:
+  after the session has written the label of a link such as `Dashboard`, a later copy of
+  a link with that label is such a copy while the label is among the last four texts.
 - A clipboard manager or selection synchroniser that takes the clipboard back after every
   change gets at most four writes for one copy: the obfuscated text, and three more times
-  the same text when the program offers it back. After that the program keeps the
-  clipboard with whatever it offers. A program that offers back what it read from the
-  session offers plain text only. A program that adds formats of its own, such as HTML
-  from an earlier copy, keeps them on the clipboard. The count starts again with the next
-  copied text, so a person who copies the same obfuscated text more than three times in a
-  row without copying anything else keeps the formatting of the fourth copy.
+  the same text when the program offers it back with the same formats. After that the
+  program keeps the clipboard with whatever it offers. To tell the rounds apart, the
+  session reads every format the program offers besides the plain text and keeps a hash
+  of it in memory. A program that offers back what it read from the session offers plain
+  text only. A program that adds formats of its own keeps them on the clipboard once the
+  four writes are used up.
+- The same applies to a person who copies a text that the session leaves as it is (a text
+  without anything to replace, or an obfuscated text): copying it with exactly the same
+  formatting, such as the same link from the same page, a fifth time in a row leaves that
+  formatting on the clipboard, and with it whatever the formatting carries beyond the
+  visible text, such as the target of a link. A copy with other formatting, such as
+  another link with the same label, or any other text in between starts the count again,
+  and formatting that cannot be read counts as other formatting.
 - A copied text that cannot be replaced is cleared from the clipboard, and a notification
   says so. A text that cannot be read in time is cleared and reported like every other
   failure: the program offers text and does not deliver it within a few seconds. A very

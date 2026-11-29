@@ -722,7 +722,7 @@ const RICH_HTML: &str = r#"<a href="https://grafana.db1.example.com/d/7f3a">Dash
 /// A program that copies `RICH_TEXT` as `UTF8_STRING` together with `RICH_HTML` as
 /// `text/html`, as a browser copies a link. It keeps one window for all its copies.
 struct RichOwner {
-    copy: std::sync::mpsc::Sender<()>,
+    copy: std::sync::mpsc::Sender<String>,
     lost: std::sync::mpsc::Receiver<()>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -761,14 +761,16 @@ impl RichOwner {
         .unwrap();
         conn.flush().unwrap();
 
-        let (copy, copy_rx) = std::sync::mpsc::channel::<()>();
+        let (copy, copy_rx) = std::sync::mpsc::channel::<String>();
         let (lost_tx, lost) = std::sync::mpsc::channel::<()>();
         let thread = thread::spawn(move || {
+            let mut rich = RICH_HTML.to_string();
             // Ends when the test drops the sender, or at the latest after this.
             let deadline = Instant::now() + 4 * DEADLINE;
             while Instant::now() < deadline {
                 match copy_rx.try_recv() {
-                    Ok(()) => {
+                    Ok(html) => {
+                        rich = html;
                         conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME)
                             .unwrap();
                         let owner = conn
@@ -813,7 +815,7 @@ impl RichOwner {
                         requestor,
                         property,
                         html,
-                        RICH_HTML.as_bytes(),
+                        rich.as_bytes(),
                     )
                     .unwrap();
                     property
@@ -854,7 +856,13 @@ impl RichOwner {
     /// Takes the clipboard over, and returns whether another program took it from this
     /// one within `DEADLINE`.
     fn copy_and_wait_for_takeover(&self) -> bool {
-        self.copy.send(()).unwrap();
+        self.copy_html_and_wait_for_takeover(RICH_HTML)
+    }
+
+    /// Like `copy_and_wait_for_takeover`, with `html` as `text/html` instead of
+    /// `RICH_HTML`.
+    fn copy_html_and_wait_for_takeover(&self, html: &str) -> bool {
+        self.copy.send(html.to_string()).unwrap();
         self.lost.recv_timeout(DEADLINE).is_ok()
     }
 }
@@ -898,6 +906,54 @@ fn repeated_rich_copy_loses_html() {
         );
         assert_eq!(Clipboard::new().text().as_deref(), Some(RICH_TEXT));
     }
+}
+
+/// Links with the same label and different targets, copied one after the other, are each
+/// a new copy: the session takes every one of them over, also after more copies than the
+/// bound of takeovers, and no `text/html` survives.
+#[test]
+#[ignore = "needs an X server; run scripts/x11-test.sh"]
+fn x11_same_label_with_new_link_is_always_cleaned() {
+    let session = Session::start("");
+    assert_eq!(session.send("start"), "active");
+    let owner = RichOwner::new();
+    for board in 1..=2 * TAKEOVER_BOUND {
+        let html = format!(r#"<a href="https://grafana.db1.example.com/d/{board}">Dashboard</a>"#);
+        assert!(
+            owner.copy_html_and_wait_for_takeover(&html),
+            "the session did not take copy {board} over"
+        );
+        let targets = wait_for("the clipboard to list its targets", clipboard_targets);
+        assert!(
+            !targets.iter().any(|t| t == "text/html"),
+            "text/html survived copy {board}: {targets:?}"
+        );
+        assert_eq!(Clipboard::new().text().as_deref(), Some(RICH_TEXT));
+    }
+}
+
+/// The same link copied again and again keeps its `text/html` once the bound is reached:
+/// the accepted limit of G6 for a person who copies identical rich data more than
+/// `MAX_TAKEOVERS` times in a row.
+#[test]
+#[ignore = "needs an X server; run scripts/x11-test.sh"]
+fn x11_same_link_copied_again_reaches_bound() {
+    let session = Session::start("");
+    assert_eq!(session.send("start"), "active");
+    let owner = RichOwner::new();
+    // The first copy is obfuscated, the next `MAX_TAKEOVERS` are written again.
+    for copy in 0..TAKEOVER_BOUND {
+        assert!(
+            owner.copy_and_wait_for_takeover(),
+            "the session did not take copy {copy} over"
+        );
+    }
+    assert!(
+        !owner.copy_and_wait_for_takeover(),
+        "the session took a copy beyond the bound over"
+    );
+    let targets = wait_for("the clipboard to list its targets", clipboard_targets);
+    assert!(targets.iter().any(|t| t == "text/html"), "{targets:?}");
 }
 
 /// The writes that a program re-owning the clipboard after every change of owner gets
@@ -1136,6 +1192,10 @@ fn x11_reowning_copier_ends_without_html() {
     assert_eq!(session.send("start"), "active");
     let owner = Reowner::start(Reoffer::WhatItRead);
     let (losses, texts) = owner.settled();
+    // At least the first write and one takeover. If the owner read right after a write
+    // still shows the previous owner (the race of ticket 0040, "A write whose owner reads
+    // unchanged" in guarantees.md), no owner is recorded and the next copy-back counts as
+    // own by its text alone, so the cycle can end before the bound.
     assert!((2..=TAKEOVER_BOUND).contains(&losses), "{losses} takeovers");
     let first = &texts[0];
     assert!(
@@ -1161,6 +1221,10 @@ fn x11_reowning_rich_owner_gets_bounded_writes() {
     assert_eq!(session.send("start"), "active");
     let owner = Reowner::start(Reoffer::OwnHtml);
     let (losses, texts) = owner.settled();
+    // At least the first write and one takeover. If the owner read right after a write
+    // still shows the previous owner (the race of ticket 0040, "A write whose owner reads
+    // unchanged" in guarantees.md), no owner is recorded and the next copy-back counts as
+    // own by its text alone, so the cycle can end before the bound.
     assert!((2..=TAKEOVER_BOUND).contains(&losses), "{losses} takeovers");
     let first = &texts[0];
     assert!(

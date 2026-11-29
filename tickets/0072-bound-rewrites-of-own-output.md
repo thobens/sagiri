@@ -97,6 +97,24 @@ bounded number of writes and its formats stay. This is an accepted limit of G6, 
 `guarantees.md` and in the README. The X11 test for "no `text/html` afterwards" uses a
 realistic owner that re-offers the targets it read from the current owner.
 
+Second decision by the user, after review round 1. A count alone also stopped cleaning a
+person's repeated copies: a link whose label has no finding (`Dashboard`) is an output
+after its first write, so the fourth copy-back of a link with that label kept its
+`text/html` and the link target in it, and only a text that was not an output reset the
+counts. Therefore:
+
+- The session reads the rich data of each copy-back (every target but the plain-text and
+  meta targets) and keeps, in memory only, a keyed hash of it per selection and per
+  output. A copy-back whose rich data differs from the last one seen for that output is a
+  new copy and starts the count again; one whose rich data cannot be read counts as
+  different. A program that re-offers the same rich data still reaches the bound.
+- Any text other than the last one read from the selection resets the counts, not only a
+  text that is not an output.
+- README "Session mode", G6 and the budget row state what still keeps rich formats: an
+  owner that offers the same output with identical rich data more than `MAX_TAKEOVERS`
+  times in a row, text without a finding included; rich formats can carry content that is
+  not in the text (link targets).
+
 ## Acceptance criteria
 
 - [ ] `reowning_owner_ends_after_bound`: a fake owner that takes the selection back with the
@@ -114,6 +132,14 @@ realistic owner that re-offers the targets it read from the current owner.
 - [ ] The open point "A program that keeps taking the selection back" is removed from
       `guarantees.md`, G6 states the bound and the exception, and the README section
       "Session mode" states the exception.
+- [ ] Tests pin the reset rules: a different text, also another recent output, resets the
+      counts (`different_text_resets_the_counts`); text without a finding reaches the bound
+      (`output_without_finding_reaches_bound`); different rich data resets
+      (`different_rich_data_resets_the_count`, X11
+      `x11_same_label_with_new_link_is_always_cleaned`); identical rich data reaches the
+      bound (`identical_rich_data_reaches_bound`, X11
+      `x11_same_link_copied_again_reaches_bound`); unreadable rich data counts as different
+      (`unknown_rich_data_counts_as_different`).
 - [ ] `scripts/check.sh` and `scripts/x11-test.sh` pass.
 
 ## Test plan
