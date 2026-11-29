@@ -55,8 +55,9 @@ The default path is safe: `$XDG_RUNTIME_DIR/sagiri` inside a runtime directory t
   Sagiri just created**, or with the metadata of the process's own `/proc/self` where
   available. `libc::getuid` is not available without `unsafe`; `rustix` in the tree has a
   safe `getuid`, and as a direct dependency it would be named in the report.
-- The tests that bind in a `TempDir` keep working: `tempfile` creates directories with
-  mode 0700.
+- `tempfile` 3.27 creates a `TempDir` with the default mode (0755 under umask 022), not
+  0700. The tests that bind a socket in a temporary directory therefore create it with
+  `tempfile::Builder::permissions(0o700)`.
 
 ## Acceptance criteria
 

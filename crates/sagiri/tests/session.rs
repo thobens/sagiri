@@ -164,6 +164,35 @@ fn run_into_shared_directory_exits_1() {
     assert!(!shared.join("s.sock").exists());
 }
 
+/// A bare socket name lies in the working directory, and the error names that directory
+/// as an absolute path instead of `.`.
+#[test]
+fn run_with_bare_socket_name_names_the_working_directory() {
+    let dir = private_dir();
+    let home = dir.path();
+    let shared = home.join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(home.join("config.toml"), "").unwrap();
+    session(home)
+        .current_dir(&shared)
+        .arg("run")
+        .arg("--socket")
+        .arg("s.sock")
+        .arg("--key-file")
+        .arg(home.join("key"))
+        .arg("--config")
+        .arg(home.join("config.toml"))
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(format!(
+            "sagiri-session: {} must be a directory owned by the current user with mode 0700\n",
+            shared.canonicalize().unwrap().display()
+        ));
+    assert!(!shared.join("s.sock").exists());
+}
+
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn run_is_unsupported() {

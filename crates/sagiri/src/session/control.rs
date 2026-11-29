@@ -141,11 +141,19 @@ impl Listener {
     /// A stale socket file from a process that is gone is replaced; a live one is refused.
     ///
     /// The directory must belong to the current user, and group and others must not be
-    /// able to enter it. Otherwise nothing at `path` is touched and no socket is left.
+    /// able to enter it, or `bind` fails and leaves no socket. A directory that others can
+    /// enter is refused before anything at `path` is touched. A directory of another user
+    /// is refused only once the socket is bound, so a stale socket in it may already be
+    /// gone; the new socket is removed again before it serves anyone.
     pub fn bind(path: &Path) -> Result<Self, BindError> {
+        // A bare file name lies in the working directory, which the error then names.
+        let cwd;
         let parent = match path.parent() {
             Some(p) if !p.as_os_str().is_empty() => p,
-            _ => Path::new("."),
+            _ => {
+                cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                cwd.as_path()
+            }
         };
         if !parent.exists() {
             DirBuilder::new()
@@ -184,6 +192,8 @@ impl Listener {
         let meta = fs::symlink_metadata(path).map_err(io_error("inspect", path))?;
         listener.id = Some(SocketId(meta.dev(), meta.ino()));
         // Returning drops `listener`, which removes the socket; nothing has accepted on it.
+        // Not covered by a test: it needs a directory of another user, so root or a
+        // second account.
         if meta.uid() != dir.uid() {
             return Err(BindError::SharedDirectory(parent.to_path_buf()));
         }
@@ -429,11 +439,13 @@ pub fn request(path: &Path, command: Command) -> Result<bool, RequestError> {
         Some("inactive") => Ok(false),
         // Whatever listens at the path may not be a session process: only a fixed reason
         // is passed on, never text it chose.
-        Some(other) if REASONS.contains(&other) => match other.strip_prefix("error ") {
-            Some(reason) => Err(RequestError::Server(reason.to_string())),
-            None => Err(RequestError::BadReply),
+        Some(other) => match other.strip_prefix("error ") {
+            Some(reason) if REASONS.contains(&other) => {
+                Err(RequestError::Server(reason.to_string()))
+            }
+            _ => Err(RequestError::BadReply),
         },
-        _ => Err(RequestError::BadReply),
+        None => Err(RequestError::BadReply),
     }
 }
 
