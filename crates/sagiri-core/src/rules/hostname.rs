@@ -261,18 +261,36 @@ pub fn pseudonymize(host: &str, ctx: &Context<'_>) -> String {
 /// such as `.rs` or `.py`, are left alone.
 pub struct HostnameRule;
 
-/// Candidate chains as (start, end, starts right after a percent escape). A `%XX` escape
-/// directly before a chain is a boundary: the chain starts after it.
+/// The length of the escape that `text[start..]` continues, if any: 1 for the `n`, `t` or
+/// `r` of a backslash escape (`\n`, `\t`, `\r`), else 0. The backslash is the byte before
+/// `start`. Such an escape before a name is a boundary, as a percent escape is.
+pub(crate) fn backslash_escape_len(text: &str, start: usize) -> usize {
+    let b = text.as_bytes();
+    let escaped = start > 0
+        && b[start - 1] == b'\\'
+        && b.get(start)
+            .is_some_and(|c| matches!(c, b'n' | b't' | b'r'));
+    usize::from(escaped)
+}
+
+/// Candidate chains as (start, end, starts right after an escape). A `%XX` escape or one
+/// of the backslash escapes `\n`, `\t` and `\r` directly before a chain is a boundary: the
+/// chain starts after it.
 fn chains(text: &str) -> Vec<(usize, usize, bool)> {
     let mut out = Vec::new();
     for m in CHAIN.find_iter(text) {
         let (start, end) = (m.start(), m.end());
-        let escaped = start > 0
+        let percent = start > 0
             && text.as_bytes()[start - 1] == b'%'
             && m.as_str().as_bytes()[..2].iter().all(u8::is_ascii_hexdigit);
-        if escaped {
-            if let Some(sub) = CHAIN.find(&text[start + 2..end]) {
-                out.push((start + 2 + sub.start(), end, sub.start() == 0));
+        let skip = if percent {
+            2
+        } else {
+            backslash_escape_len(text, start)
+        };
+        if skip > 0 {
+            if let Some(sub) = CHAIN.find(&text[start + skip..end]) {
+                out.push((start + skip + sub.start(), end, sub.start() == 0));
             }
         } else {
             out.push((start, end, false));
@@ -633,6 +651,44 @@ mod tests {
             format!("x%2F{}", map("git.acme.com"))
         );
         assert!(found("%2Fmain.rs").is_empty());
+    }
+
+    #[test]
+    fn escape_before_a_name_is_a_boundary() {
+        let text = r#""hosts":"build.acme-corp.com\ngit.acme-corp.com\n""#;
+        assert_eq!(
+            found(text),
+            vec!["build.acme-corp.com", "git.acme-corp.com"]
+        );
+        assert_eq!(
+            engine().obfuscate(text),
+            format!(
+                r#""hosts":"{}\n{}\n""#,
+                map("build.acme-corp.com"),
+                map("git.acme-corp.com")
+            )
+        );
+        for (text, want) in [
+            (r"\tgit.acme.com", "git.acme.com"),
+            (r"\rgit.acme.com", "git.acme.com"),
+            (r"x\ngit.acme.com", "git.acme.com"),
+            // Another letter after a backslash is no escape.
+            (r"\xgit.acme.com", "xgit.acme.com"),
+            // `n` without a backslash is part of the name.
+            ("ngit.acme.com", "ngit.acme.com"),
+        ] {
+            assert_eq!(found(text), vec![want], "{text}");
+        }
+        // What is left after the escape still has to be a name.
+        assert_eq!(found(r"\n.acme.com"), vec!["acme.com"]);
+        assert!(found(r"\nmain.rs").is_empty());
+    }
+
+    #[test]
+    fn identifiers_stay_untouched() {
+        for text in ["snake_case.rs", "my_module.py", "foo_bar.name"] {
+            assert!(found(text).is_empty(), "{text}");
+        }
     }
 
     #[test]

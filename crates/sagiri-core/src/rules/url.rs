@@ -1,5 +1,6 @@
 //! URL rule: replaces the sensitive parts of a URL and keeps everything else byte-identical.
 
+use std::net::Ipv6Addr;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -192,6 +193,11 @@ fn replace_host_port(hostport: &str, ctx: &Context<'_>) -> String {
             Some((inner, rest)) => format!("[{}]{rest}", ctx.nested(inner)),
             None => hostport.to_string(),
         };
+    }
+    // An IPv6 address without brackets (`http://2001:db8::17/x`) is not a valid URL host
+    // and still shows up in logs. Read as host and port, the rest would not parse.
+    if hostport.matches(':').count() >= 2 && hostport.parse::<Ipv6Addr>().is_ok() {
+        return ctx.nested(hostport);
     }
     let (host, port) = match hostport.rfind(':') {
         Some(i) if hostport[i + 1..].bytes().all(|b| b.is_ascii_digit()) => hostport.split_at(i),
@@ -462,6 +468,25 @@ mod tests {
             e.obfuscate("http://127.0.0.1:80/x"),
             "http://127.0.0.1:80/x"
         );
+    }
+
+    #[test]
+    fn unbracketed_ipv6_host_is_replaced() {
+        let e = engine();
+        let v6 = e.obfuscate("2001:db8:42::17");
+        assert_ne!(v6, "2001:db8:42::17");
+        assert_eq!(
+            e.obfuscate("http://2001:db8:42::17/x"),
+            format!("http://{v6}/x")
+        );
+        // A host that parses as a whole is one address, even if its last group could be
+        // read as a port.
+        assert_eq!(
+            e.obfuscate("http://2001:db8:42::17:80/x"),
+            format!("http://{}/x", e.obfuscate("2001:db8:42::17:80"))
+        );
+        // An address the IPv6 rule keeps stays as it is.
+        assert_eq!(e.obfuscate("http://::1/x"), "http://::1/x");
     }
 
     #[test]

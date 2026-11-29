@@ -98,14 +98,22 @@ impl<'a> Scan<'a> {
 /// `None` if there is none, or if it would start before `floor`, the end of the previous
 /// address. Moves `scan` to `end`.
 ///
-/// Only to keep apart from the previous address does the local part start after a
+/// A run right after a backslash escape (`\n`, `\t`, `\r`) starts after the escape.
+/// Otherwise, only to keep apart from the previous address does the local part start after a
 /// separating escape ([`is_separating_escape`]): the last one at or after `floor`. An
 /// address on its own keeps every escape in its run (`x%20jane@acme.com`).
 fn local_start(text: &str, end: usize, floor: usize, scan: &mut Scan<'_>) -> Option<usize> {
     scan.advance_to(end);
     let run_start = scan.run_start;
+    // A backslash escape (`\n`, `\t`, `\r`) before the run is a boundary: the `n` of
+    // `\njane@acme.com` is not part of the local part.
+    let skip = if run_start < end {
+        hostname::backslash_escape_len(text, run_start)
+    } else {
+        0
+    };
     if let Some(start) =
-        local_from(text, run_start, end, scan.dots_end, false).filter(|&s| s >= floor)
+        local_from(text, run_start + skip, end, scan.dots_end, skip > 0).filter(|&s| s >= floor)
     {
         return Some(start);
     }
@@ -120,7 +128,7 @@ fn local_start(text: &str, end: usize, floor: usize, scan: &mut Scan<'_>) -> Opt
 
 /// The local part in the run `text[run_start..end]`. `dots_end`: the end of the last `..`
 /// that ends at or before `end`. `after_escape`: the run starts right after a separating
-/// escape, which is a boundary.
+/// escape or a backslash escape, which is a boundary.
 fn local_from(
     text: &str,
     run_start: usize,
@@ -314,6 +322,27 @@ mod tests {
             assert_eq!(found(text), [want], "{text}");
         }
         assert_eq!(found("a@b.com x@y.org"), ["a@b.com", "x@y.org"]);
+    }
+
+    #[test]
+    fn escape_before_an_address_is_a_boundary() {
+        for (text, want) in [
+            (
+                r#""to":"jane@acme.com\njoe@acme.com""#,
+                vec!["jane@acme.com", "joe@acme.com"],
+            ),
+            (r"\tjane@acme.com", vec!["jane@acme.com"]),
+            (r"\rjane@acme.com", vec!["jane@acme.com"]),
+            (r"\xjane@acme.com", vec!["xjane@acme.com"]),
+            ("njane@acme.com", vec!["njane@acme.com"]),
+        ] {
+            assert_eq!(found(text), want, "{text}");
+        }
+        let e = engine();
+        assert_eq!(
+            e.obfuscate(r"jane@acme.com\njoe@acme.com"),
+            format!(r"{}\n{}", map("jane@acme.com"), map("joe@acme.com"))
+        );
     }
 
     #[test]
