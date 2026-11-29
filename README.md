@@ -276,11 +276,11 @@ before, or no longer.
   stay.
 - **The local part of an email address followed by `_`.** In `jane@acme-corp.com_old`
   the domain is replaced as a hostname, and `jane` stays.
-- **The path and the fragment of a URL**, such as the token in
-  `https://build.acme-corp.com/reset/abc123def456` or in
-  `https://build.acme-corp.com/callback#access_token=abc123def456&token_type=bearer`. Only
-  the values that another rule finds inside them are replaced (an address, a term). A
-  query part without `=` is kept as well: `https://build.acme-corp.com/x?abc123def456`.
+- **The path, the fragment and a query part without `=` of a URL**, such as the token in
+  `https://build.acme-corp.com/reset/abc123def456`, in
+  `https://build.acme-corp.com/callback#access_token=abc123def456&token_type=bearer` or in
+  `https://build.acme-corp.com/x?abc123def456`. Only the values that another rule finds
+  inside them are replaced (an address, a term).
 - **The rest of a query value that holds another value.** Where another rule finds a value
   inside a query value, only that value is replaced. In
   `https://build.acme-corp.com/?dsn=admin:hunter2@10.20.30.40:5432` the address changes,
@@ -316,7 +316,7 @@ before, or no longer.
 - **Other forms of a term.** A term is matched as written, ignoring case, as a whole word.
   With the term `Falcon`, the plural `Falcons` and the compound `ProjectFalcon` stay; with
   the term `Project Falcon`, `Project-Falcon`, `Project_Falcon` and `Project  Falcon` (two
-  spaces) stay. A term in a query key or in a query part without `=` stays too:
+  spaces) stay. A term in a query key stays too:
   `https://build.acme-corp.com/?Falcon=1`. Add every form that matters to `terms`.
 - **An address directly after `_` or a letter**, such as `HOST_192.0.2.10` or
   `ip192.0.2.10`. A single-letter option such as `-s192.0.2.10` is replaced. An IPv6

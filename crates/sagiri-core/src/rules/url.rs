@@ -220,7 +220,9 @@ fn replace_query(query: &str, ctx: &Context<'_>) -> String {
                 }
                 format!("{key}={new}")
             }
-            _ => pair.to_string(),
+            Some(_) => pair.to_string(),
+            // A part without `=` changes only where another rule finds a value in it.
+            None => ctx.nested(pair),
         })
         .collect();
     pairs.join("&")
@@ -645,6 +647,25 @@ mod tests {
         let out = e.obfuscate("http://localhost/?a=&flag&b=xyz");
         assert!(out.starts_with("http://localhost/?a=&flag&b="));
         assert_ne!(out, "http://localhost/?a=&flag&b=xyz");
+    }
+
+    #[test]
+    fn valueless_part_is_nested() {
+        let e = engine();
+        let address = "jane.doe@acme-corp.com";
+        let out = e.obfuscate(&format!(
+            "https://build.acme-corp.com/unsubscribe?{address}"
+        ));
+        assert!(!out.contains(address), "{out}");
+        let (_, part) = out.split_once('?').unwrap();
+        assert_eq!(part, e.obfuscate(address));
+    }
+
+    #[test]
+    fn valueless_flag_is_kept() {
+        let e = engine();
+        let text = "https://a.test/x?debug&verbose";
+        assert_eq!(e.obfuscate(text), text);
     }
 
     #[test]

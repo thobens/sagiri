@@ -1,7 +1,7 @@
 ---
 id: "0053"
 title: Run the other rules on a query part without a value
-status: todo
+status: done
 depends_on: ["0006"]
 ---
 
