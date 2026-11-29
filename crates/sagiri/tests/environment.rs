@@ -1,5 +1,10 @@
-//! Keeps the command helpers of the other tests honest: none of them lets the
-//! `SAGIRI_*` variables of the shell that runs the tests reach a binary.
+//! Keeps the command helpers in `tests/helpers/` honest: the helpers of `filter.rs`,
+//! `config.rs`, `cli_tool.rs`, `scheme.rs` and `session.rs` must not let `SAGIRI_CONFIG`
+//! or `SAGIRI_KEY_FILE` from the shell that runs the tests reach a binary.
+//!
+//! Two test files are left out. `session_x11.rs` needs an X server and runs only through
+//! `scripts/x11-test.sh`; its commands always pass `--key-file` and `--config`. `cli.rs`
+//! runs only `--version` and `--help`, which load neither a key nor a config.
 
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
@@ -21,7 +26,7 @@ mod session;
 
 /// Set in the environment of the second run of this test binary, the one that runs the
 /// helpers.
-const CHILD: &str = "SAGIRI_TEST_HELPERS_CHILD";
+const CHILD: &str = "HELPERS_CLEAR_ENVIRONMENT_CHILD";
 const TEST: &str = "helpers_clear_sagiri_environment";
 const INPUT: &str = "gateway 192.0.2.10 is down\n";
 
@@ -54,7 +59,7 @@ fn helpers_clear_sagiri_environment() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         out.status.success(),
-        "a helper lets a SAGIRI_* variable through:\n{stdout}\n{}",
+        "a helper lets SAGIRI_CONFIG or SAGIRI_KEY_FILE through:\n{stdout}\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     // The filter matched the test, so the helpers really ran.
