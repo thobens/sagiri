@@ -71,21 +71,34 @@ fn host_is_empty(authority: &str) -> bool {
         .is_empty()
 }
 
-/// Reports the URL that starts at `start` and runs at most to the end of `span`.
-/// Returns the position of the field separator it was cut at, if it was.
-fn detect_one(span: &str, start: usize, out: &mut Vec<Range<usize>>) -> Option<usize> {
+/// The URL that starts at `start` and runs at most to the end of `span`: its range, if it
+/// is reported, and the position of the field separator it was cut at, if it was.
+fn detect_one(span: &str, start: usize) -> (Option<Range<usize>>, Option<usize>) {
     let url = &span[start..];
-    let sep = url.find("://")?;
+    let Some(sep) = url.find("://") else {
+        return (None, None);
+    };
     let (url, cut) = cut_at_field_separator(url, sep + 3);
     let len = trimmed_len(url);
     let after_word = span[..start]
         .chars()
         .next_back()
         .is_some_and(char::is_alphanumeric);
-    if !after_word && len > sep + 3 && !(cut && host_is_empty(&url[sep + 3..len])) {
-        out.push(start..start + len);
-    }
-    cut.then_some(start + url.len())
+    let reported = !after_word && len > sep + 3 && !(cut && host_is_empty(&url[sep + 3..len]));
+    (
+        reported.then_some(start..start + len),
+        cut.then_some(start + url.len()),
+    )
+}
+
+/// The query and fragment in `text[rest]`, the rest of a cut URL: from its first `?` or
+/// `#` to the end of the rest after trimming. The host or path in front of them is left to
+/// the other rules.
+fn query_of_rest(text: &str, rest: Range<usize>) -> Option<Range<usize>> {
+    let field = &text[rest.clone()];
+    let len = trimmed_len(field);
+    let q = field[..len].find(['?', '#'])?;
+    Some(rest.start + q..rest.start + len)
 }
 
 impl Rule for UrlRule {
@@ -105,18 +118,38 @@ impl Rule for UrlRule {
             // authority is scanned once and the scan stays linear in the candidate.
             let span = &text[..m.end()];
             let mut start = m.start();
-            while let Some(cut) = detect_one(span, start, &mut out) {
-                match SCHEME.find_at(span, cut) {
+            // Where the rest of the last reported URL starts, if it was cut. The rest runs
+            // to the next reported URL or to the end of the candidate, and its query is
+            // replaced as a URL's. Each rest is scanned once more, so this stays linear.
+            let mut rest: Option<usize> = None;
+            loop {
+                let (found, cut) = detect_one(span, start);
+                if let Some(range) = found {
+                    if let Some(from) = rest.take() {
+                        out.extend(query_of_rest(text, from..range.start));
+                    }
+                    out.push(range);
+                    rest = cut;
+                }
+                match cut.and_then(|cut| SCHEME.find_at(span, cut)) {
                     Some(s) if s.end() < span.len() => start = s.start(),
                     _ => break,
                 }
+            }
+            if let Some(from) = rest {
+                out.extend(query_of_rest(text, from..span.len()));
             }
         }
         out
     }
 
     fn replace(&self, original: &str, ctx: &Context<'_>) -> String {
-        replace_url(original, ctx)
+        // A URL starts with its scheme, the query of the rest of a cut URL with `?` or `#`.
+        if original.starts_with(['?', '#']) {
+            replace_query_and_fragment(original, ctx)
+        } else {
+            replace_url(original, ctx)
+        }
     }
 }
 
@@ -239,6 +272,25 @@ fn replace_query(query: &str, ctx: &Context<'_>) -> String {
         })
         .collect();
     pairs.join("&")
+}
+
+/// Replaces `tail`, which starts with `?` or `#`, as `replace_url` replaces the query and
+/// the fragment of a URL.
+fn replace_query_and_fragment(tail: &str, ctx: &Context<'_>) -> String {
+    let (before_fragment, fragment) = match tail.split_once('#') {
+        Some((a, f)) => (a, Some(f)),
+        None => (tail, None),
+    };
+    let mut out = String::with_capacity(tail.len());
+    if let Some(q) = before_fragment.strip_prefix('?') {
+        out.push('?');
+        out.push_str(&replace_query(q, ctx));
+    }
+    if let Some(f) = fragment {
+        out.push('#');
+        out.push_str(&ctx.nested(f));
+    }
+    out
 }
 
 fn replace_url(url: &str, ctx: &Context<'_>) -> String {
@@ -412,6 +464,111 @@ mod tests {
         let token = out.split_once("?token=").unwrap().1;
         assert_eq!(token.len(), 3);
         assert_ne!(token, "abc");
+    }
+
+    /// The four lines of ticket 0073 that kept their token after ticket 0044.
+    const QUERY_AFTER_CUT: [&str; 4] = [
+        "https://www.acme-corp.com;git.acme-corp.com/reset?token=s3cretvalue",
+        "https://www.acme-corp.com,reset?token=s3cretvalue",
+        "https://www.acme-corp.com;/reset?token=s3cretvalue",
+        "https://www.acme-corp.com;1https://git.acme-corp.com/?token=s3cretvalue",
+    ];
+
+    #[test]
+    fn query_after_cut_url_is_replaced() {
+        let e = engine();
+        let www = e.obfuscate("https://www.acme-corp.com");
+        assert_ne!(www, "https://www.acme-corp.com");
+        for text in QUERY_AFTER_CUT {
+            assert_eq!(
+                found(text),
+                vec!["https://www.acme-corp.com", "?token=s3cretvalue"],
+                "{text}"
+            );
+            let out = e.obfuscate(text);
+            assert!(!out.contains("s3cretvalue"), "{text}");
+            assert!(!out.contains("acme-corp.com"), "{text}");
+            assert_eq!(&out[..www.len()], www, "{text}");
+            // The token gets the replacement it gets in a URL.
+            let token = out.rsplit_once("?token=").unwrap().1;
+            let in_url = e.obfuscate("https://git.acme-corp.com/?token=s3cretvalue");
+            assert_eq!(token, in_url.rsplit_once("?token=").unwrap().1, "{text}");
+        }
+    }
+
+    #[test]
+    fn host_before_the_query_of_a_cut_url_is_left_to_the_hostname_rule() {
+        let e = engine();
+        let git = e.obfuscate("git.acme-corp.com");
+        let out = e.obfuscate(QUERY_AFTER_CUT[0]);
+        let field = out.split_once(';').unwrap().1;
+        assert!(field.starts_with(&format!("{git}/reset?token=")), "{out}");
+        let out = e.obfuscate(QUERY_AFTER_CUT[3]);
+        let field = out.split_once(';').unwrap().1;
+        assert!(
+            field.starts_with(&format!("1https://{git}/?token=")),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn query_and_fragment_after_cut_url() {
+        let text = "https://www.acme-corp.com,x?a=1&b=2#frag.";
+        assert_eq!(
+            found(text),
+            vec!["https://www.acme-corp.com", "?a=1&b=2#frag"]
+        );
+        assert_eq!(
+            found("https://www.acme-corp.com,x#frag"),
+            vec!["https://www.acme-corp.com", "#frag"]
+        );
+        // The fragment changes only where another rule finds a value in it.
+        let e = engine();
+        let out = e.obfuscate("https://www.acme-corp.com,x#frag");
+        assert!(out.ends_with(",x#frag"), "{out}");
+        let ip = e.obfuscate("192.0.2.40");
+        let out = e.obfuscate("https://www.acme-corp.com,x#192.0.2.40");
+        assert!(out.ends_with(&format!(",x#{ip}")), "{out}");
+        // Empty values and keys stay, as in a URL.
+        let out = e.obfuscate("https://www.acme-corp.com,x?a=&flag");
+        assert!(out.ends_with(",x?a=&flag"), "{out}");
+    }
+
+    #[test]
+    fn query_after_cut_url_ends_at_the_next_url() {
+        let text = "https://www.acme-corp.com;x?t=abc;https://git.acme-corp.com/?u=def";
+        assert_eq!(
+            found(text),
+            vec![
+                "https://www.acme-corp.com",
+                "?t=abc",
+                "https://git.acme-corp.com/?u=def"
+            ]
+        );
+        // A rest runs on across a skipped URL that is cut itself.
+        let text = "https://www.acme-corp.com;1https://git.acme-corp.com,x?t=abc";
+        assert_eq!(found(text), vec!["https://www.acme-corp.com", "?t=abc"]);
+        // The rest of a URL that is not reported is not covered.
+        for text in ["1https://www.acme-corp.com;x?t=abc", "https://;x?t=abc"] {
+            assert!(found(text).is_empty(), "{text}");
+        }
+        // An allowed value is kept, as in a URL.
+        let allow = crate::config::Allowlist::new(&["abc".to_string()]).unwrap();
+        let out = engine()
+            .with_allowlist(allow)
+            .obfuscate("https://www.acme-corp.com;x?t=abc");
+        assert!(out.ends_with(";x?t=abc"), "{out}");
+    }
+
+    #[test]
+    fn field_without_query_after_cut_url_is_unchanged() {
+        for text in [
+            "https://www.acme-corp.com;git.acme-corp.com/reset",
+            "https://www.acme-corp.com,reset",
+            "https://www.acme-corp.com;x?",
+        ] {
+            assert_eq!(found(text), vec!["https://www.acme-corp.com"], "{text}");
+        }
     }
 
     #[test]

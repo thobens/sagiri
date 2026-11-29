@@ -60,6 +60,11 @@ fn worst_case_inputs_finish() {
             None,
         ),
         (
+            "query after a cut url",
+            build("https://www.acme-corp.com;", "?a=b", ""),
+            Some("?a=b?a=b?a=b"),
+        ),
+        (
             "file extensions",
             build("acme-corp.com", ".log", ""),
             Some("acme-corp.com"),

@@ -79,26 +79,74 @@ fn url_in_the_next_field_is_replaced() {
     assert!(!out.contains("192.0.2.40"), "{}", cases[1].0);
 }
 
-/// Pins two open points of the security guarantees: the field after a cut URL is detected
-/// as if it stood alone, so these query values stay in the clear as they would alone.
+/// The lines that kept their token between tickets 0044 and 0073.
+const QUERY_AFTER_CUT: [&str; 4] = [
+    "https://www.acme-corp.com;git.acme-corp.com/reset?token=s3cretvalue",
+    "https://www.acme-corp.com,reset?token=s3cretvalue",
+    "https://www.acme-corp.com;/reset?token=s3cretvalue",
+    "https://www.acme-corp.com;1https://git.acme-corp.com/?token=s3cretvalue",
+];
+
+#[test]
+fn query_after_cut_url_is_replaced() {
+    let e = test_engine();
+    let www = e.obfuscate("https://www.acme-corp.com");
+    let host = url_host(&www);
+    for text in QUERY_AFTER_CUT {
+        let out = e.obfuscate(text);
+        assert!(!out.contains("s3cretvalue"), "{text}");
+        assert!(!out.contains("acme-corp.com"), "{text}");
+        assert_eq!(url_host(&out), host, "{text}");
+    }
+}
+
+/// The example of `README.md`: the path of the field after a cut URL stays.
+#[test]
+fn path_after_a_cut_url_stays() {
+    let e = test_engine();
+    let text = "https://www.acme-corp.com;git.acme-corp.com/reset/abc123def456?token=s3cretvalue";
+    let out = e.obfuscate(text);
+    assert!(!out.contains("acme-corp.com"), "{out}");
+    assert!(!out.contains("s3cretvalue"), "{out}");
+    let git = e.obfuscate("git.acme-corp.com");
+    let field = format!(";{git}/reset/abc123def456?token=");
+    assert!(out.contains(&field), "{out}");
+}
+
+/// The field after a cut URL is detected as if it stood alone, except that its query and
+/// fragment are replaced as in a URL: the host in front keeps the mapping it has alone, and
+/// a field without `?` or `#` is exactly what it is alone.
 #[test]
 fn field_after_a_cut_url_is_on_its_own() {
     let e = test_engine();
     let git = e.obfuscate("git.acme-corp.com");
     let www = e.obfuscate("https://www.acme-corp.com");
+    let token = e.obfuscate("https://git.acme-corp.com/?token=s3cretvalue");
+    let token = token.split_once("?token=").unwrap().1;
+    assert_ne!(token, "s3cretvalue");
     let cases = [
         (
-            "https://www.acme-corp.com;git.acme-corp.com/reset?token=s3cretvalue",
-            format!("{www};{git}/reset?token=s3cretvalue"),
+            QUERY_AFTER_CUT[0],
+            format!("{www};{git}/reset?token={token}"),
         ),
+        (QUERY_AFTER_CUT[1], format!("{www},reset?token={token}")),
+        (QUERY_AFTER_CUT[2], format!("{www};/reset?token={token}")),
         (
-            "https://www.acme-corp.com;1https://git.acme-corp.com/?token=s3cretvalue",
-            format!("{www};1https://{git}/?token=s3cretvalue"),
+            QUERY_AFTER_CUT[3],
+            format!("{www};1https://{git}/?token={token}"),
         ),
     ];
     for (text, want) in cases {
-        let field = text.split_once(';').unwrap().1;
         assert_eq!(e.obfuscate(text), want, "{text}");
-        assert_eq!(want, format!("{www};{}", e.obfuscate(field)), "{text}");
+    }
+    for (sep, field) in [
+        (';', "git.acme-corp.com/reset"),
+        (',', "reset/s3cretvalue"),
+        (';', "1https://git.acme-corp.com/s3cretvalue"),
+        ('|', "192.0.2.40"),
+    ] {
+        let text = format!("https://www.acme-corp.com{sep}{field}");
+        let want = format!("{www}{sep}{}", e.obfuscate(field));
+        assert_eq!(e.obfuscate(&text), want, "{text}");
     }
 }
