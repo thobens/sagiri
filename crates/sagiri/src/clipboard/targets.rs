@@ -12,7 +12,8 @@
 //! `rich` is the one exception to "never the content": it reads the data of every target
 //! other than text, only to hash it, so that the session can tell a copy with new rich
 //! data from one that a program offers back unchanged. The data and the hash stay in
-//! memory.
+//! memory. If the selection changes hands during the read, the hash can mix the data of
+//! two owners; it then matches no earlier one and counts as different, which is harmless.
 
 use std::ffi::OsStr;
 use std::hash::{BuildHasher as _, Hasher as _, RandomState};
@@ -70,6 +71,10 @@ static RICH_HASH: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 /// that does not answer `TARGETS` at all.
 const TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How long `rich` may take as a whole, the list of targets and all their data together.
+/// After that the rich data is unknown, so that a slow owner cannot hold up the session.
+const RICH_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// What the owner of `selection` offers. `Offer::Text` or `Offer::NoText` if the owner
 /// lists its targets. Otherwise `Offer::Unknown` with:
 ///
@@ -101,8 +106,10 @@ pub fn owner(selection: Selection) -> Option<Owner> {
 /// `TEXT_TARGETS` and `META_TARGETS`. `Rich::Unknown` if `WAYLAND_DISPLAY` is set, if the
 /// selection has no owner, if a request fails or times out, if the owner refuses
 /// `TARGETS`, lists more than `MAX_RICH_TARGETS` targets, or sends a target's data
-/// incrementally or larger than `MAX_RICH_WORDS`. A target the owner refuses counts as
-/// one without data.
+/// incrementally or larger than `MAX_RICH_WORDS`, or if the whole read takes longer than
+/// `RICH_TIMEOUT`. A target the owner refuses counts as one without data. If the
+/// selection changes hands during the read, the fingerprint can mix the data of two
+/// owners; it then counts as different from every earlier one.
 pub fn rich(selection: Selection) -> Rich {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         return Rich::Unknown;
@@ -111,6 +118,7 @@ pub fn rich(selection: Selection) -> Rich {
 }
 
 fn read_rich(selection: Selection) -> Option<u64> {
+    let deadline = Instant::now() + RICH_TIMEOUT;
     let (conn, screen) = connect()?;
     let selection_atom = selection_atom(&conn, selection)?;
     owner_window(&conn, selection_atom)??;
@@ -120,9 +128,8 @@ fn read_rich(selection: Selection) -> Option<u64> {
         .chain(&META_TARGETS)
         .map(|name| intern(&conn, name))
         .collect::<Option<Vec<Atom>>>()?;
-    let property = intern(&conn, PROPERTY)?;
-    let window = query_window(&conn, screen)?;
-    let mut listed = target_list(&conn, window, selection_atom, targets, property)??;
+    let query = Query::new(&conn, screen, selection_atom, deadline)?;
+    let mut listed = query.target_list(targets)??;
     listed.sort_unstable();
     listed.dedup();
     listed.retain(|atom| *atom != NONE && !skip.contains(atom));
@@ -132,14 +139,7 @@ fn read_rich(selection: Selection) -> Option<u64> {
     let mut hasher = RICH_HASH.build_hasher();
     for target in listed {
         hasher.write_u32(target);
-        match fetch(
-            &conn,
-            window,
-            selection_atom,
-            target,
-            property,
-            MAX_RICH_WORDS,
-        )? {
+        match query.fetch(target, MAX_RICH_WORDS)? {
             None => hasher.write_u8(0),
             Some(reply) => {
                 hasher.write_u8(1);
@@ -223,113 +223,124 @@ fn query(selection: Selection) -> Offer {
 /// or does not answer, or its answer is not understood.
 fn list_targets(conn: &RustConnection, screen: usize, selection_atom: Atom) -> Option<Offer> {
     let targets = intern(conn, b"TARGETS")?;
-    let property = intern(conn, PROPERTY)?;
     let text = TEXT_TARGETS
         .iter()
         .map(|name| intern(conn, name))
         .collect::<Option<Vec<Atom>>>()?;
-    let window = query_window(conn, screen)?;
-    let listed = target_list(conn, window, selection_atom, targets, property)??;
+    let query = Query::new(conn, screen, selection_atom, Instant::now() + TIMEOUT)?;
+    let listed = query.target_list(targets)??;
     Some(decide(&listed, &text))
 }
 
-/// A window to receive the answers of the owner.
-fn query_window(conn: &RustConnection, screen: usize) -> Option<Window> {
-    let root = conn.setup().roots.get(screen)?.root;
-    let window = conn.generate_id().ok()?;
-    conn.create_window(
-        COPY_DEPTH_FROM_PARENT,
-        window,
-        root,
-        0,
-        0,
-        1,
-        1,
-        0,
-        WindowClass::INPUT_ONLY,
-        COPY_FROM_PARENT,
-        &CreateWindowAux::new(),
-    )
-    .ok()?;
-    Some(window)
-}
-
-/// The targets that the owner lists: `Some(None)` if it refuses, `None` if a request
-/// fails, it does not answer, or its answer is not understood.
-fn target_list(
-    conn: &RustConnection,
+/// Requests to the owner of one selection, answered into a window of its own, all before
+/// one deadline.
+struct Query<'a> {
+    conn: &'a RustConnection,
     window: Window,
-    selection_atom: Atom,
-    targets: Atom,
+    selection: Atom,
     property: Atom,
-) -> Option<Option<Vec<Atom>>> {
-    let Some(reply) = fetch(
-        conn,
-        window,
-        selection_atom,
-        targets,
-        property,
-        u32::MAX / 4,
-    )?
-    else {
-        return Some(None);
-    };
-    // A list of targets has the type `ATOM`; some owners use `TARGETS` instead.
-    let atom_type: Atom = AtomEnum::ATOM.into();
-    if reply.type_ != atom_type && reply.type_ != targets {
-        return None;
-    }
-    Some(Some(reply.value32()?.collect()))
+    incr: Atom,
+    deadline: Instant,
 }
 
-/// Asks the owner of `selection_atom` for `target` into `property` of `window`, and
-/// reads and deletes what it stored, up to `words` 4-byte units. `Some(None)` if the
-/// owner refuses. `None` if a request fails, the owner does not answer in time, or the
-/// data is incremental (`INCR`) or longer.
-fn fetch(
-    conn: &RustConnection,
-    window: Window,
-    selection_atom: Atom,
-    target: Atom,
-    property: Atom,
-    words: u32,
-) -> Option<Option<GetPropertyReply>> {
-    conn.convert_selection(window, selection_atom, target, property, CURRENT_TIME)
+impl<'a> Query<'a> {
+    /// Creates the window that receives the answers. `None` if a request fails.
+    fn new(
+        conn: &'a RustConnection,
+        screen: usize,
+        selection: Atom,
+        deadline: Instant,
+    ) -> Option<Self> {
+        let property = intern(conn, PROPERTY)?;
+        let incr = intern(conn, b"INCR")?;
+        let root = conn.setup().roots.get(screen)?.root;
+        let window = conn.generate_id().ok()?;
+        conn.create_window(
+            COPY_DEPTH_FROM_PARENT,
+            window,
+            root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_ONLY,
+            COPY_FROM_PARENT,
+            &CreateWindowAux::new(),
+        )
         .ok()?;
-    conn.flush().ok()?;
-    if !answered(conn, window, selection_atom, target)? {
-        return Some(None);
+        Some(Self {
+            conn,
+            window,
+            selection,
+            property,
+            incr,
+            deadline,
+        })
     }
-    let reply = conn
-        .get_property(true, window, property, AtomEnum::ANY, 0, words)
-        .ok()?
-        .reply()
-        .ok()?;
-    let incr = intern(conn, b"INCR")?;
-    if reply.type_ == incr || reply.bytes_after > 0 {
-        return None;
-    }
-    Some(Some(reply))
-}
 
-/// Waits for the owner's `SelectionNotify` for `target`. `Some(true)` if it stored the
-/// data, `Some(false)` if it refused, `None` on a connection error or a time-out.
-fn answered(conn: &RustConnection, window: Window, selection: Atom, target: Atom) -> Option<bool> {
-    let deadline = Instant::now() + TIMEOUT;
-    while Instant::now() < deadline {
-        match conn.poll_for_event().ok()? {
-            Some(Event::SelectionNotify(event))
-                if event.requestor == window
-                    && event.selection == selection
-                    && event.target == target =>
-            {
-                return Some(event.property != NONE);
-            }
-            Some(_) => {}
-            None => thread::sleep(Duration::from_millis(1)),
+    /// The targets that the owner lists: `Some(None)` if it refuses, `None` if a request
+    /// fails, it does not answer in time, or its answer is not understood.
+    fn target_list(&self, targets: Atom) -> Option<Option<Vec<Atom>>> {
+        let Some(reply) = self.fetch(targets, u32::MAX / 4)? else {
+            return Some(None);
+        };
+        // A list of targets has the type `ATOM`; some owners use `TARGETS` instead.
+        let atom_type: Atom = AtomEnum::ATOM.into();
+        if reply.type_ != atom_type && reply.type_ != targets {
+            return None;
         }
+        Some(Some(reply.value32()?.collect()))
     }
-    None
+
+    /// Asks the owner for `target`, and reads and deletes what it stored, up to `words`
+    /// 4-byte units. `Some(None)` if the owner refuses. `None` if a request fails, the
+    /// owner does not answer before the deadline, or the data is incremental (`INCR`) or
+    /// longer.
+    fn fetch(&self, target: Atom, words: u32) -> Option<Option<GetPropertyReply>> {
+        let conn = self.conn;
+        conn.convert_selection(
+            self.window,
+            self.selection,
+            target,
+            self.property,
+            CURRENT_TIME,
+        )
+        .ok()?;
+        conn.flush().ok()?;
+        if !self.answered(target)? {
+            return Some(None);
+        }
+        let reply = conn
+            .get_property(true, self.window, self.property, AtomEnum::ANY, 0, words)
+            .ok()?
+            .reply()
+            .ok()?;
+        if reply.type_ == self.incr || reply.bytes_after > 0 {
+            return None;
+        }
+        Some(Some(reply))
+    }
+
+    /// Waits for the owner's `SelectionNotify` for `target`. `Some(true)` if it stored
+    /// the data, `Some(false)` if it refused, `None` on a connection error or when the
+    /// deadline passes.
+    fn answered(&self, target: Atom) -> Option<bool> {
+        while Instant::now() < self.deadline {
+            match self.conn.poll_for_event().ok()? {
+                Some(Event::SelectionNotify(event))
+                    if event.requestor == self.window
+                        && event.selection == self.selection
+                        && event.target == target =>
+                {
+                    return Some(event.property != NONE);
+                }
+                Some(_) => {}
+                None => thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]

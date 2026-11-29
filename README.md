@@ -437,20 +437,27 @@ Rules and limits:
   after the session has written the label of a link such as `Dashboard`, a later copy of
   a link with that label is such a copy while the label is among the last four texts.
 - A clipboard manager or selection synchroniser that takes the clipboard back after every
-  change gets at most four writes for one copy: the obfuscated text, and three more times
-  the same text when the program offers it back with the same formats. After that the
-  program keeps the clipboard with whatever it offers. To tell the rounds apart, the
-  session reads every format the program offers besides the plain text and keeps a hash
-  of it in memory. A program that offers back what it read from the session offers plain
-  text only. A program that adds formats of its own keeps them on the clipboard once the
-  four writes are used up.
-- The same applies to a person who copies a text that the session leaves as it is (a text
-  without anything to replace, or an obfuscated text): copying it with exactly the same
-  formatting, such as the same link from the same page, a fifth time in a row leaves that
-  formatting on the clipboard, and with it whatever the formatting carries beyond the
+  change could make the session write without end. To tell the rounds apart, the session
+  reads every format the program offers besides the plain text, for at most one second in
+  all, and keeps a hash of it in memory. Then:
+  - A copied text that the session has not written itself is always obfuscated and written
+    as plain text.
+  - One of the session's texts offered back with the same formats as the time before is
+    written again three times in a row at most: four writes for one copy.
+  - One offered back with other formats each time, or with formats that cannot be read
+    (no answer within the second, too many or too large), is written again 16 times in a
+    row at most: 17 writes for one copy.
+  - After that the program keeps the clipboard with whatever it offers, its own formats
+    included. A program that offers back what it read from the session offers plain text
+    only.
+- The same limits apply to a person who copies a text that the session leaves as it is (a
+  text without anything to replace, or an obfuscated text). Copying it with exactly the
+  same formatting, such as the same link from the same page, a fifth time in a row leaves
+  that formatting on the clipboard, and with it whatever the formatting carries beyond the
   visible text, such as the target of a link. A copy with other formatting, such as
-  another link with the same label, or any other text in between starts the count again,
-  and formatting that cannot be read counts as other formatting.
+  another link with the same label, is written again as plain text up to the 17th copy in
+  a row; the 18th keeps its formatting. Copying other text in between, not a file or an
+  image, starts both counts again.
 - A copied text that cannot be replaced is cleared from the clipboard, and a notification
   says so. A text that cannot be read in time is cleared and reported like every other
   failure: the program offers text and does not deliver it within a few seconds. A very

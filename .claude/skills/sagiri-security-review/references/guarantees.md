@@ -154,19 +154,28 @@ Adversaries: A1 (benefits from every miss), A4 (provokes misses).
   the rewrites: a text equal to one of the last four outputs of the session to that
   selection, text without a finding included, is written again unchanged (not obfuscated a
   second time, so it does not drift into the replacement of the replacement). Each such
-  offer has its rich data read (every target but the plain-text and meta targets) and
-  hashed with a per-process key; the hash stays in memory. An output is written again at
-  most three times in a row (`MAX_TAKEOVERS` in `session/core.rs`) for offers whose rich
-  data hashes the same as the last one seen for it. After that the output counts as
-  Sagiri's own, whoever offers it, and the other owner's offer stays, with its rich
-  formats, which can carry content that is not in the text (the target of a link). The
-  count starts again with an offer whose rich data differs or cannot be read (treated as
-  different), and for all outputs with any text other than the last one read from that
-  selection. What keeps rich formats is therefore an owner that offers the same output
-  with identical rich data more than three times in a row: a program that re-owns the
-  selection after every change of owner and adds rich formats of its own, or a person who
-  copies the same link more than three times after its first replacement. One that
-  re-offers what it read from Sagiri offers plain text only. The bound is per selection.
+  offer has its rich data read (every target but the plain-text and meta targets, within
+  one second in all) and hashed with a per-process key; the hash stays in memory, and so
+  does a keyed hash of the last text read from each selection, which can be an original.
+  Two counts per output bound the rewrites; both start again for all outputs with any
+  text other than the last one read from that selection (files and other content without
+  text do not reset them):
+  - with rich data that hashes the same as the last offer of that output, at most three
+    rewrites in a row (`MAX_TAKEOVERS` in `session/core.rs`), four writes in all;
+  - with any rich data, also data that differs every time or cannot be read (no answer
+    within the second, more than 64 targets, a target over 1 MiB or `INCR`), at most 16
+    rewrites in a row (`HARD_TAKEOVERS`), 17 writes in all.
+
+  After either bound the output counts as Sagiri's own, whoever offers it, and the other
+  owner's offer stays, with its rich formats, which can carry content that is not in the
+  text (the target of a link). Always cleaned: a text that is not one of the outputs, and
+  an output offered back with other or unreadable rich data until the 16th rewrite in a
+  row. What keeps rich formats is an owner that offers the same output with identical rich
+  data more than three times in a row, or with any rich data more than 16 times in a row:
+  a program that re-owns the selection after every change of owner and adds rich formats
+  of its own, or a person who copies the same link a fifth time in a row, or links with
+  the same label an 18th time in a row. One that re-offers what it read from Sagiri offers
+  plain text only. The bounds are per selection.
 - A panic, a hang or a crash on crafted input must not turn into "the original was
   delivered and nobody noticed". In session mode an unreplaced clipboard is exactly that.
 - No code path silently returns the original for a value that was detected. Each
@@ -182,8 +191,8 @@ connection besides the control socket is the X display. Sagiri's own X connectio
 Unix socket: `sagiri-session run` accepts
 only a `DISPLAY` of the form `:N`, `:N.S`, `unix:N` or `unix:N.S`, refuses one with a host
 part (such as `localhost:10.0` of `ssh -X`), and opens its own connections (watcher, tray,
-`TARGETS` query, rich-data query) as `unix/:N`, which `x11rb` resolves to the Unix socket without the TCP
-fallback of `:N`. The `TARGETS` query of `sagiri-cli` does the same and gives
+`TARGETS` query, rich-data query) as `unix/:N`, which `x11rb` resolves to the Unix socket
+without the TCP fallback of `:N`. The `TARGETS` query of `sagiri-cli` does the same and gives
 `Offer::Unknown` for any other `DISPLAY`. The clipboard itself is read and written through
 arboard, which connects with `DISPLAY` as set (`RustConnection::connect(None)`), in
 `sagiri`, `sagiri-cli` and in session mode alike; the README says so. A host form there
@@ -286,7 +295,7 @@ them in plain words:
 | The config file holds the sensitive terms in plain text | `README.md` (Configuration) |
 | A config file with terms that group or others can access is used, not refused, so that dotfiles set-ups keep working; one line on stderr names the file and asks for mode 0600, nothing from the file | `README.md` (Configuration); pinned by `readable_config_with_terms_warns`, `private_config_with_terms_is_silent` and `readable_config_without_terms_is_silent` |
 | An unknown config key of at most 32 ASCII letters, digits, `_` and `-` is repeated in the error message, so that a typo such as `term` can be found; a value typed in key position that has this form is printed too. Any other unknown key is not repeated, and line and column find it | this file; pinned by `unknown_key_is_named_when_plain` and `unknown_key_is_hidden_when_not_plain` |
-| Session mode: an owner that offers one of Sagiri's last four outputs to a selection (text without a finding included) with identical rich data more than three times in a row keeps the selection after four writes (the first write and three rewrites of the same text), with its rich formats such as `text/html`, which can carry content not in the text (a link target). That is a program that re-owns after every change of owner and adds formats of its own, or a person who copies the same link a fifth time in a row. Rich data that differs from the last offer of that output, or cannot be read, and any other text in between, start the count again | `README.md` (Session mode, Rules and limits) and G6; pinned by `reowning_owner_ends_after_bound`, `identical_rich_data_reaches_bound`, `different_rich_data_resets_the_count`, `different_text_resets_the_counts`, `unknown_rich_data_counts_as_different` and the X11 tests `x11_reowning_copier_ends_without_html`, `x11_reowning_rich_owner_gets_bounded_writes`, `x11_same_label_with_new_link_is_always_cleaned` and `x11_same_link_copied_again_reaches_bound` |
+| Session mode: an owner that offers one of Sagiri's last four outputs to a selection (text without a finding included) back with identical rich data more than three times in a row keeps the selection after four writes (the first write and three rewrites of the same text); one that offers it back with any rich data, also rich data that differs every time or cannot be read, keeps it after 17 writes (16 rewrites). Its rich formats such as `text/html` then stay, and they can carry content not in the text (a link target). That is a program that re-owns after every change of owner and adds formats of its own, or a person who copies the same link a fifth time in a row, or links with the same label an 18th time in a row. Any other text in between, not a file or an image, starts both counts again. A keyed hash of the rich data of each copy-back and of the last text read from each selection, which can be an original, stays in memory | `README.md` (Session mode, Rules and limits) and G6; pinned by `reowning_owner_ends_after_bound`, `identical_rich_data_reaches_bound`, `different_rich_data_resets_the_count`, `different_text_resets_the_counts`, `unknown_rich_data_counts_as_different`, `takeovers_end_at_backstop` and the X11 tests `x11_reowning_copier_ends_without_html`, `x11_reowning_rich_owner_gets_bounded_writes`, `x11_same_label_with_new_link_is_always_cleaned`, `x11_same_link_copied_again_reaches_bound` and `x11_slow_rich_owner_is_taken_over_in_time` |
 | In the TUI the original is visible on screen | by design: it is the review screen |
 | Pasted text in memory is not zeroized, and may reach swap or a core dump | not documented; hardening only (out-of-scope adversary). The systemd user unit sets `LimitCORE=0`; `README.md` (Starting with systemd) says so and names `ulimit -c 0` for a session process started otherwise |
 | Kinds on the backlog are not replaced: MAC addresses, secrets and tokens, national phone formats, national identifiers, person names, UUIDs | `README.md` (What is replaced, and what is not) and `tickets/README.md` (Backlog) |

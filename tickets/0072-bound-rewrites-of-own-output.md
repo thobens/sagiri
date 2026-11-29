@@ -115,6 +115,18 @@ counts. Therefore:
   times in a row, text without a finding included; rich formats can carry content that is
   not in the text (link targets).
 
+Third decision, by the coordinator after review round 2. Rich data that cannot be read
+or differs every round never reached the bound, and the read of the rich data had no
+overall time limit:
+
+- A hard backstop: after `HARD_TAKEOVERS` = 16 rewrites in a row of the same output on
+  one selection, with any rich data and no other text in between, the output counts as
+  own. Pinned by `takeovers_end_at_backstop`.
+- The whole read of the rich data ends after one second (`RICH_TIMEOUT`) and is then
+  unknown. Pinned by the X11 test `x11_slow_rich_owner_is_taken_over_in_time`.
+- README, G6 and the budget row state both numbers, what is always cleaned, what ends at
+  3, what ends at 16, and what then stays; G6 names the keyed hash of the last text read.
+
 ## Acceptance criteria
 
 - [ ] `reowning_owner_ends_after_bound`: a fake owner that takes the selection back with the
@@ -140,6 +152,9 @@ counts. Therefore:
       bound (`identical_rich_data_reaches_bound`, X11
       `x11_same_link_copied_again_reaches_bound`); unreadable rich data counts as different
       (`unknown_rich_data_counts_as_different`).
+- [ ] Unknown and always-different rich data end at the backstop of 16 rewrites
+      (`takeovers_end_at_backstop`), and the read of the rich data ends after one second
+      in all (`x11_slow_rich_owner_is_taken_over_in_time`).
 - [ ] `scripts/check.sh` and `scripts/x11-test.sh` pass.
 
 ## Test plan

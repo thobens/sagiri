@@ -727,9 +727,18 @@ struct RichOwner {
     thread: Option<thread::JoinHandle<()>>,
 }
 
+/// How long a `RichOwner` waits before it answers a request for one of its slow targets.
+const SLOW_ANSWER: Duration = Duration::from_millis(300);
+
 impl RichOwner {
     /// Creates the window. It does not own the clipboard until `copy`.
     fn new() -> Self {
+        Self::with_slow_targets(0)
+    }
+
+    /// Like `new`, and also offers `slow` more targets, each answered only after
+    /// `SLOW_ANSWER`.
+    fn with_slow_targets(slow: usize) -> Self {
         use x11rb::connection::Connection as _;
         use x11rb::protocol::Event;
         use x11rb::protocol::xproto::{
@@ -743,6 +752,9 @@ impl RichOwner {
         let atom = |name: &[u8]| conn.intern_atom(false, name).unwrap().reply().unwrap().atom;
         let clipboard = atom(b"CLIPBOARD");
         let (utf8, html, targets) = (atom(b"UTF8_STRING"), atom(b"text/html"), atom(b"TARGETS"));
+        let slow_targets: Vec<u32> = (0..slow)
+            .map(|n| atom(format!("application/x-sagiri-test-slow-{n}").as_bytes()))
+            .collect();
         let window = conn.generate_id().unwrap();
         let root = conn.setup().roots[screen].root;
         conn.create_window(
@@ -819,13 +831,26 @@ impl RichOwner {
                     )
                     .unwrap();
                     property
+                } else if slow_targets.contains(&request.target) {
+                    thread::sleep(SLOW_ANSWER);
+                    conn.change_property8(
+                        PropMode::REPLACE,
+                        requestor,
+                        property,
+                        request.target,
+                        b"slow",
+                    )
+                    .unwrap();
+                    property
                 } else if request.target == targets {
+                    let mut offer = vec![targets, utf8, html];
+                    offer.extend(&slow_targets);
                     conn.change_property32(
                         PropMode::REPLACE,
                         requestor,
                         property,
                         AtomEnum::ATOM,
-                        &[targets, utf8, html],
+                        &offer,
                     )
                     .unwrap();
                     property
@@ -930,6 +955,36 @@ fn x11_same_label_with_new_link_is_always_cleaned() {
         );
         assert_eq!(Clipboard::new().text().as_deref(), Some(RICH_TEXT));
     }
+}
+
+/// An owner that answers slowly for many targets cannot hold up the session: the read of
+/// the rich data ends after one second in all, and the copy-back is taken over.
+#[test]
+#[ignore = "needs an X server; run scripts/x11-test.sh"]
+fn x11_slow_rich_owner_is_taken_over_in_time() {
+    let session = Session::start("");
+    assert_eq!(session.send("start"), "active");
+    // Twelve slow targets take 3.6 s to read one after the other.
+    let owner = RichOwner::with_slow_targets(12);
+    assert!(
+        owner.copy_and_wait_for_takeover(),
+        "the session did not take the first copy over"
+    );
+    let started = Instant::now();
+    assert!(
+        owner.copy_and_wait_for_takeover(),
+        "the session did not take the copy-back over"
+    );
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_millis(2500),
+        "the takeover took {took:?}"
+    );
+    let targets = wait_for("the clipboard to list its targets", clipboard_targets);
+    assert!(
+        !targets.iter().any(|t| t == "text/html"),
+        "text/html survived: {targets:?}"
+    );
 }
 
 /// The same link copied again and again keeps its `text/html` once the bound is reached:
