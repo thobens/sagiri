@@ -271,7 +271,7 @@ fn replace_url(url: &str, ctx: &Context<'_>) -> String {
 mod tests {
     use super::*;
     use crate::engine::Engine;
-    use crate::key::Key;
+    use crate::key::{Key, Scheme};
     use crate::rules::default_rules;
 
     fn engine() -> Engine {
@@ -288,8 +288,7 @@ mod tests {
 
     #[test]
     fn host_without_known_suffix_under_v2() {
-        let key =
-            Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(crate::key::Scheme::V2);
+        let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);
         let e = Engine::new(Pseudonymizer::new(&key), default_rules());
         let input = "http://payments.acme-prod:8080/health";
         let out = e.obfuscate(input);

@@ -33,7 +33,7 @@ fn hostname_vectors() {
 #[test]
 fn url_vectors() {
     let e = test_engine();
-    let cases: [(&str, &str); 3] = [
+    let cases: [(&str, &str); 4] = [
         (
             "https://git.acme.com/team/repo",
             "https://ita.piti.com/team/repo",
@@ -45,6 +45,11 @@ fn url_vectors() {
         (
             "http://10.0.0.5:8080/nodes/10.0.0.6?peer=10.0.0.7#top",
             "http://10.108.232.39:8080/nodes/10.253.155.228?peer=10.167.118.110#top",
+        ),
+        // Under `sagiri/v1` the last label of a host without a known suffix is kept.
+        (
+            "http://payments.acme-prod:8080/health",
+            "http://irupopar.acme-prod:8080/health",
         ),
     ];
     for (input, want) in cases {

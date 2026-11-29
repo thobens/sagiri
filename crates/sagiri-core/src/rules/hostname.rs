@@ -536,6 +536,24 @@ mod tests {
         );
     }
 
+    /// Each label is seeded by itself and everything to its right in the original, the
+    /// same seed as under `sagiri/v1`, so only the formerly kept last label is new.
+    #[test]
+    fn labels_keep_their_seed_under_v2() {
+        let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);
+        let p = Pseudonymizer::new(&key);
+        let want = format!(
+            "{}.{}",
+            p.mimic("hostname", b"payments.acme-prod", "payments"),
+            p.mimic("hostname", b"acme-prod", "acme-prod"),
+        );
+        assert_eq!(map_v2("payments.acme-prod"), want);
+        // The first label has the seed it has under `sagiri/v1`.
+        let p1 = Pseudonymizer::new(&Key::from_bytes(std::array::from_fn(|i| i as u8)));
+        let v1_first = p1.mimic("hostname", b"payments.acme-prod", "payments");
+        assert_eq!(map("payments.acme-prod"), format!("{v1_first}.acme-prod"));
+    }
+
     #[test]
     fn known_suffix_is_kept_under_v2() {
         for (host, suffix) in [
