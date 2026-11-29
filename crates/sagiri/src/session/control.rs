@@ -147,6 +147,10 @@ impl Listener {
     /// gone; the new socket is removed again before it serves anyone.
     pub fn bind(path: &Path) -> Result<Self, BindError> {
         // A bare file name lies in the working directory, which the error then names.
+        // `current_dir` fails only when the working directory has no path any more, for
+        // example after it was deleted. No absolute name exists then, and `.` is the one
+        // name that still refers to it, so the error names `.`; binding a socket in a
+        // deleted directory fails anyway.
         let cwd;
         let parent = match path.parent() {
             Some(p) if !p.as_os_str().is_empty() => p,
