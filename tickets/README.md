@@ -101,6 +101,7 @@ Read this file before starting any ticket. It holds everything the tickets share
 | [0072](0072-bound-rewrites-of-own-output.md) | Bound the rewrites of Sagiri's own output that other programs copy back | 0040 |
 | [0073](0073-query-in-field-after-cut-url.md) | Replace the query values in the field after a cut URL | 0044 |
 | [0074](0074-linear-percent-encoded-email.md) | Make the percent-encoded email detection linear, and keep never-replaced addresses after an escape | 0045 |
+| [0075](0075-underscore-in-host-label.md) | Accept an underscore in a host label under sagiri/v2 | 0068, 0071 |
 
 Order of the MVP tickets: 0001 → 0002 → 0003 are strictly sequential. After 0003, the
 tickets 0004, 0008 and 0009 are independent of each other. After 0004, the tickets 0005 and
@@ -166,6 +167,9 @@ repository at commit `5feb6b7`
   the other tickets on that file (0045, 0053, 0068).
 - 0074 is a bug ticket found while running 0045. It touches `rules/email.rs`, `rules/ip.rs`
   and `tests/cost.rs`, and runs before 0046.
+- 0075 is the part of 0068 that changes `sagiri/v1` replacements. It touches `rule.rs`,
+  `engine.rs` and `rules/hostname.rs`, runs after 0070 (same file), and should be merged
+  before `sagiri/v2` is released.
 - Expected trivial merge conflicts: the user-facing `README.md` and `guarantees.md`.
 
 This file already describes the state after all of these tickets (layout, pinned API, files,
