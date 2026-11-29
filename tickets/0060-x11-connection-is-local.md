@@ -34,8 +34,11 @@ session and read its obfuscation.
 - `sagiri-session run` accepts a `DISPLAY` of the forms `:N`, `:N.S`, `unix:N` and
   `unix:N.S`. Any other value ends `run` with status 1 and a message that names the
   reason (a display with a host part is reached over the network) and not the value.
-- The session's own connections are opened with the explicit form `unix:N`, which has no
-  TCP fallback in `x11rb`, in the three places named above.
+- The session's own connections are opened with the explicit protocol form `unix/:N`
+  (`unix/:N.S` to keep the screen), which has no TCP fallback in `x11rb`, in the three
+  places named above. Every accepted `DISPLAY` form is turned into that form. Plain
+  `unix:N` cannot be passed on: `x11rb-protocol` 0.13.2 reads it as the path of a socket
+  file `N` relative to the working directory.
 
 ### `README.md`
 
@@ -58,8 +61,9 @@ session and read its obfuscation.
 
 - `targets.rs` is also used by `sagiri-cli`. There the explicit form is used when
   `DISPLAY` has one of the local forms, and the query returns `Offer::Unknown` otherwise.
-- If `x11rb` does not accept `unix:N` in `connect(Some(..))` the way its parser suggests,
-  the ticket stops and reports it.
+- `x11rb` 0.13.2 resolves `unix/:0` to `Socket("/tmp/.X11-unix/X0")` only, and `:0` to
+  that socket plus `Hostname("localhost", 6000)` (checked by running against the
+  workspace's `x11rb`). A unit test pins the conversion of each accepted form.
 
 ## Acceptance criteria
 
