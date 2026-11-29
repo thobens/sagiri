@@ -93,10 +93,20 @@ released, v2 keys get the new detection from the start.
 - **The ranges of `sagiri/v1` are reported as well.** The engine keeps the longer v2 name
   where it can, and falls back to the v1 name where the v2 name overlaps a value another
   rule found first (`a::b_build.acme-corp.com`, `a::b` being an IPv6 address) or where no
-  part was found. So v2 keeps nothing in the clear that v1 replaces, except the code
-  shape below and the block of an address inside a name (`ip_10-20-30-40` keeps `10`,
-  which v1 replaced as a label). A differential run over about 19,000 fictional lines,
-  the reviewer's included, confirms that list.
+  part was found. So without terms in the config, v2 keeps nothing in the clear that v1
+  replaces, except the code shape below and the block of an address inside a name
+  (`ip_10-20-30-40` keeps `10`, which v1 replaced as a label). A differential run over
+  about 19,000 fictional lines, the reviewer's included, confirms that list.
+- **Terms: a name that starts before a term wins the overlap.** The engine keeps the
+  candidate that starts first, so a name that starts before a configured term and
+  overlaps it shadows the term, and the rest of the term stays. On master that is already
+  so (`x.build.acme-corp.com Falcon` with the term `build.acme-corp.com Falcon` keeps
+  `Falcon` in both schemes). Under v2 a `_` makes it happen in more places: with the term
+  `build.acme-corp.com Falcon`, `ci_build.acme-corp.com Falcon` gives
+  `op_otosi.redo-obud.com Falcon` (test key), where v1 and master v2 replace the whole
+  term; the same holds for the term `acme-corp.com_secretx` in
+  `ab_acme-corp.com_secretx`. The engine is not changed here; ticket 0077 gives terms
+  priority over overlapping names. `guarantees.md` lists it as an accepted limit.
 - **Identifiers.** `snake_case.rs`, `my_module.py` and `foo_bar.name` are kept by the
   ambiguous top-level domains, which apply to the whole name as to a name without `_`:
   a name with `_` under one of them stays in the clear, as one without `_` does. A name
