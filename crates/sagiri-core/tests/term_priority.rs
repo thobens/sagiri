@@ -3,6 +3,7 @@
 //! The expected outputs of inputs without a term that crosses another value are those of
 //! the engine before terms had priority; they must not change.
 
+use sagiri_core::config::Allowlist;
 use sagiri_core::engine::Engine;
 use sagiri_core::key::{Key, Scheme};
 use sagiri_core::pseudo::Pseudonymizer;
@@ -214,10 +215,10 @@ type Overlap = (
     &'static str,
 );
 
-/// Pairs of terms that overlap each other, with inputs where they do. Each case: terms,
+/// Terms that overlap each other, with inputs where they do. Each case: terms,
 /// text, the byte range of the merged term, the output under `sagiri/v1`, the output
 /// under `sagiri/v2`.
-const OVERLAPPING: [Overlap; 5] = [
+const OVERLAPPING: [Overlap; 6] = [
     (
         &["build.acme-corp.com", "acme-corp.com Falcon"],
         "build.acme-corp.com Falcon",
@@ -253,6 +254,14 @@ const OVERLAPPING: [Overlap; 5] = [
         "b.ovone.fase-efup.com Falcon",
         "u.amoba.asin-fipo.afe Onegal",
     ),
+    // A chain of three terms, each overlapping the next.
+    (
+        &["alpha beta", "beta gamma", "gamma delta"],
+        "x alpha beta gamma delta y",
+        (2, 24),
+        "x varil kofe azapi pifav y",
+        "x kofin pipe ovasu nupek y",
+    ),
 ];
 
 #[test]
@@ -269,8 +278,7 @@ fn overlapping_terms_keep_no_byte() {
             .find(|f| f.kind == Kind::Term && f.span == (start..end))
             .unwrap_or_else(|| panic!("{terms:?}: no merged term in {text:?}"));
         for term in terms {
-            let at = merged.find(term).unwrap();
-            assert!(f.span.start + at + term.len() <= f.span.end);
+            assert!(merged.contains(term), "{terms:?}: {text}");
         }
         // Its replacement is that of the merged text as a term of its own.
         assert_eq!(
@@ -283,6 +291,73 @@ fn overlapping_terms_keep_no_byte() {
             assert!(!out.contains(word), "{text} -> {out} keeps {word}");
         }
     }
+}
+
+/// The allowlist keeps a merged term only if it keeps every term in it on its own. An
+/// entry equal to the merged text keeps nothing, and an allowed term merged with one that
+/// is not allowed is replaced with it.
+#[test]
+fn merged_term_is_allowed_only_through_its_parts() {
+    let cases: [(&[&str], &str, &[&str], bool); 6] = [
+        (
+            &["alpha beta", "beta gamma"],
+            "x alpha beta gamma y",
+            &["alpha beta gamma"],
+            false,
+        ),
+        (
+            &["alpha beta", "beta gamma"],
+            "x alpha beta gamma y",
+            &["alpha beta"],
+            false,
+        ),
+        (
+            &["alpha beta", "beta gamma"],
+            "x alpha beta gamma y",
+            &["beta gamma"],
+            false,
+        ),
+        (
+            &["alpha beta", "beta gamma"],
+            "x alpha beta gamma y",
+            &["alpha beta", "beta gamma"],
+            true,
+        ),
+        (
+            &["build.acme", "acme.example"],
+            "x build.acme.example y",
+            &["build.acme.example"],
+            false,
+        ),
+        (
+            &["build.acme", "acme.example"],
+            "x build.acme.example y",
+            &["build.acme", "acme.example"],
+            true,
+        ),
+    ];
+    for (terms, text, allow, kept) in cases {
+        let entries: Vec<String> = allow.iter().map(|a| a.to_string()).collect();
+        let e = engine_with(Scheme::V2, terms).with_allowlist(Allowlist::new(&entries).unwrap());
+        let out = e.obfuscate(text);
+        if kept {
+            assert_eq!(out, text, "{allow:?}");
+        } else {
+            // Replaced as without the allowlist, every byte of every term included.
+            assert_eq!(
+                out,
+                engine_with(Scheme::V2, terms).obfuscate(text),
+                "{allow:?}"
+            );
+            for word in terms.iter().flat_map(|t| t.split(['.', ' '])) {
+                assert!(!out.contains(word), "{allow:?}: {out} keeps {word}");
+            }
+        }
+    }
+    // A term on its own is still kept by its entry.
+    let e = engine_with(Scheme::V2, &["alpha beta", "beta gamma"])
+        .with_allowlist(Allowlist::new(&["alpha beta".to_string()]).unwrap());
+    assert_eq!(e.obfuscate("x alpha beta y"), "x alpha beta y");
 }
 
 #[test]

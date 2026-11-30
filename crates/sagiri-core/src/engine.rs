@@ -82,7 +82,9 @@ impl fmt::Debug for Rendered {
 /// into one term that spans them all, so that no byte of any of them stays. The rule of
 /// the term that starts first replaces the merged text as one term; for
 /// [`TermRule`](crate::rules::term::TermRule) the replacement derives from the merged text,
-/// as if it were a term of its own. A term, merged or not, that starts inside a match of
+/// as if it were a term of its own. The allowlist keeps a merged term only if it keeps
+/// every term merged into it on its own; it is not checked against the merged text. A
+/// term, merged or not, that starts inside a match of
 /// another rule and ends after it then wins over that match. The part of the match before
 /// the term becomes one finding of the match's kind: its letters and digits are mimicked
 /// as a whole, nothing of the match is searched again. If the whole match is allowed or
@@ -115,6 +117,9 @@ pub struct Engine {
 struct Candidate {
     range: Range<usize>,
     rule: usize,
+    /// For a term merged from terms that overlap each other: whether the allowlist keeps
+    /// it, decided by its parts. `None` checks the allowlist on the text of `range`.
+    allowed: Option<bool>,
 }
 
 impl Engine {
@@ -250,7 +255,11 @@ impl Engine {
             }
             for range in r.detect_for(text, scheme) {
                 if valid_range(text, &range) {
-                    candidates.push(Candidate { range, rule });
+                    candidates.push(Candidate {
+                        range,
+                        rule,
+                        allowed: None,
+                    });
                 }
             }
         }
@@ -260,14 +269,12 @@ impl Engine {
         // inside a value of another rule and ends after it wins over that value (see
         // `Engine`).
         let terms = if scheme >= Scheme::V2 {
-            let merged = self.merge_terms(&candidates);
+            let merged = self.merge_terms(text, &candidates);
+            let ranges = merged.iter().map(|t| t.range.clone()).collect();
             candidates.retain(|c| self.rules[c.rule].kind() != Kind::Term);
-            candidates.extend(merged.iter().map(|t| Candidate {
-                range: t.range.clone(),
-                rule: t.rule,
-            }));
+            candidates.extend(merged);
             candidates.sort_by_key(order);
-            merged.into_iter().map(|t| t.range).collect()
+            ranges
         } else {
             Vec::new()
         };
@@ -299,7 +306,7 @@ impl Engine {
                 continue;
             }
             accepted_end = c.range.end;
-            if self.allow.matches(original) {
+            if c.allowed.unwrap_or_else(|| self.allow.matches(original)) {
                 continue;
             }
             let replacement = rule.replace(original, &ctx);
@@ -322,20 +329,40 @@ impl Engine {
     ///
     /// A term inside another term merges into it unchanged, so without terms that overlap
     /// partially the result is the terms that win under the usual order.
-    fn merge_terms(&self, candidates: &[Candidate]) -> Vec<Candidate> {
+    ///
+    /// The parts of a merged term are the terms that extend it: the first, and each term
+    /// that starts inside it and ends after it. The allowlist keeps a merged term only if
+    /// it keeps every part on its own; it is not checked against the merged text, which
+    /// no single term covers.
+    fn merge_terms(&self, text: &str, candidates: &[Candidate]) -> Vec<Candidate> {
         let mut terms: Vec<Candidate> = Vec::new();
+        // Whether the latest merged term has more than one part.
+        let mut several = false;
         for c in candidates {
             if self.rules[c.rule].kind() != Kind::Term {
                 continue;
             }
             match terms.last_mut() {
                 Some(t) if c.range.start < t.range.end => {
-                    t.range.end = t.range.end.max(c.range.end);
+                    if c.range.end > t.range.end {
+                        // A new part. The first part's allowance is decided only now.
+                        if !several {
+                            t.allowed = Some(self.allow.matches(&text[t.range.clone()]));
+                            several = true;
+                        }
+                        let part = self.allow.matches(&text[c.range.clone()]);
+                        t.allowed = Some(t.allowed == Some(true) && part);
+                        t.range.end = c.range.end;
+                    }
                 }
-                _ => terms.push(Candidate {
-                    range: c.range.clone(),
-                    rule: c.rule,
-                }),
+                _ => {
+                    several = false;
+                    terms.push(Candidate {
+                        range: c.range.clone(),
+                        rule: c.rule,
+                        allowed: None,
+                    });
+                }
             }
         }
         terms
