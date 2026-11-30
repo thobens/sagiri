@@ -10,7 +10,7 @@
 # v<version> and run `scripts/release-record.sh <version> <path of SHA256SUMS>`.
 
 pkgname=sagiri-bin
-pkgver=0.1.2
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Obfuscates pasted text by replacing sensitive values with consistent, realistic-looking fake ones'
 arch=('x86_64' 'aarch64')
@@ -25,8 +25,8 @@ options=('!strip' '!debug')
 
 source_x86_64=("https://github.com/thobens/sagiri/releases/download/v$pkgver/sagiri-$pkgver-x86_64-unknown-linux-gnu.tar.gz")
 source_aarch64=("https://github.com/thobens/sagiri/releases/download/v$pkgver/sagiri-$pkgver-aarch64-unknown-linux-gnu.tar.gz")
-sha256sums_x86_64=('367c16afa814249ded73086bdb4e95d32e4b27ec05ea8518d6f89cd61cc93d4b')
-sha256sums_aarch64=('29345736baecf38b482c45415bc3854ff9c5fe099ae5f65d9e6f52b2a47e0555')
+sha256sums_x86_64=('37966ffa56f654aca1900e822b1aea6235ddbb94d26ecc22a3d93a70f3565377')
+sha256sums_aarch64=('f239ee90f30cb56b6b6ffe9d48991207872d465645383962368107c1bfa31cad')
 
 # The directory the archive unpacks to.
 _archive_dir() {
