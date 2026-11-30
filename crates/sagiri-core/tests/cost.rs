@@ -224,9 +224,11 @@ fn terms_crossing_values_finish_under_v2() {
 ///
 /// The search of `sagiri/v2` finds every occurrence in time linear in the length of the
 /// text. The engine then gets ranges whose lengths add up to about n * m for a text of n
-/// bytes and a term of m bytes; its check for line breaks and its allowlist check of the
-/// parts of a merged term must not cost the length of each range. Hence the term of the
-/// most characters allowed, with and without an allowlist.
+/// bytes and a term of m bytes. Its check for line breaks takes O(log n) per range, but its
+/// allowlist check of the parts of a merged term costs the length of each part, so the
+/// engine is O(n * m) with a small constant, m at most 1000 characters. Hence the term of
+/// the most characters allowed, with and without an allowlist, and with parts that differ
+/// in non-ASCII case, which the allowlist matches one by one.
 #[test]
 fn terms_overlapping_themselves_finish_under_v2() {
     #[derive(PartialEq)]
@@ -243,7 +245,21 @@ fn terms_overlapping_themselves_finish_under_v2() {
     let longest_words = longest_words.trim();
     let long_letters = "b".repeat(1000);
     let mixed_case = build("", "a A ", "");
-    let cases: [(&str, &str, String, &[&str], Want); 8] = [
+    // 999 characters of two bytes each, and the two spellings that start with either case.
+    let accented = "\u{e9} ".repeat(500);
+    let accented = accented.trim();
+    let accented_mixed = "\u{e9} \u{c9} ".repeat(250);
+    let accented_mixed = accented_mixed.trim();
+    let accented_mixed_other = "\u{c9} \u{e9} ".repeat(250);
+    let accented_mixed_other = accented_mixed_other.trim();
+    let cases: [(&str, &str, String, &[&str], Want); 9] = [
+        (
+            "longest accented words, mixed case, both spellings allowed",
+            accented,
+            build("", "\u{e9} \u{c9} ", ""),
+            &[accented_mixed, accented_mixed_other],
+            Want::Kept,
+        ),
         (
             "short words",
             "ab ab",

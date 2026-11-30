@@ -340,9 +340,13 @@ impl Engine {
     ///
     /// A part is not checked once an earlier part of the same term is not allowed, and a
     /// part with the same text as the part checked before it, ignoring ASCII case, reuses
-    /// that answer. A term
-    /// that overlaps itself (`a a a …` with the term `a a`) has as many parts as
-    /// occurrences; without this the check would cost the length of the term for each.
+    /// that answer. That saves the allocation and the comparisons of
+    /// [`Allowlist::matches`], but not the cost of the part's length: comparing it with the
+    /// part before costs that too. A term that overlaps itself (`a a a …` with the term
+    /// `a a`) has as many parts as occurrences, so for a text of n bytes and a term of m
+    /// bytes this check is O(n * m). The same holds when parts differ in non-ASCII case and
+    /// the allowlist keeps each spelling (`é É é …`): then every part is matched against
+    /// the allowlist.
     fn merge_terms(&self, text: &str, candidates: &[Candidate]) -> Vec<Candidate> {
         let mut terms: Vec<Candidate> = Vec::new();
         // The text of the last part checked, and whether the allowlist keeps it.
