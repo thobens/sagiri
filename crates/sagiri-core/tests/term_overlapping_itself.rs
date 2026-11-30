@@ -133,17 +133,67 @@ fn word(max: usize) -> impl Strategy<Value = String> {
         .prop_map(|cs| cs.into_iter().collect())
 }
 
+/// The search of `sagiri/v2` reports what the regex finds anchored at every boundary, as
+/// whole words. Without matches that overlap each other, `sagiri/v1` finds the same.
+fn check_against_regex(term: &str, text: &str) -> Result<(), TestCaseError> {
+    let r = rule(&[term]);
+    let all = every_match(term, text);
+    let want: Vec<_> = all
+        .iter()
+        .filter(|m| is_whole_word(text, m))
+        .cloned()
+        .collect();
+    prop_assert_eq!(
+        r.detect_for(text, Scheme::V2),
+        want.clone(),
+        "{:?} in {:?}",
+        term,
+        text
+    );
+    if all.windows(2).all(|w| w[0].end <= w[1].start) {
+        prop_assert_eq!(r.detect(text), want, "{:?} in {:?}", term, text);
+    }
+    Ok(())
+}
+
+/// A term made of one short unit repeated, so that it overlaps itself.
+fn periodic_term() -> impl Strategy<Value = String> {
+    (word(3), prop::sample::select(vec!["", " ", "."]), 1usize..5)
+        .prop_map(|(unit, sep, n)| vec![unit; n].join(sep))
+}
+
+/// A text made of copies of `term`, its prefixes and suffixes, an upper-case copy, and
+/// single characters, so that occurrences overlap and follow each other closely.
+fn pieces_of(term: String) -> impl Strategy<Value = (String, String)> {
+    let piece = (0u8..5, 0usize..ALPHABET.len());
+    prop::collection::vec(piece, 0..10).prop_map(move |pieces| {
+        let chars: Vec<char> = term.chars().collect();
+        let text = pieces
+            .into_iter()
+            .map(|(kind, n)| match kind {
+                0 => term.clone(),
+                1 => chars[..n % (chars.len() + 1)].iter().collect(),
+                2 => chars[n % (chars.len() + 1)..].iter().collect(),
+                3 => term.to_uppercase(),
+                _ => ALPHABET[n].to_string(),
+            })
+            .collect();
+        (term.clone(), text)
+    })
+}
+
 proptest! {
     #[test]
     fn every_whole_word_match_is_found(term in word(5), text in word(24)) {
         prop_assume!(term.trim().chars().count() >= 2);
-        let r = rule(&[&term]);
-        let all = every_match(&term, &text);
-        let want: Vec<_> = all.iter().filter(|m| is_whole_word(&text, m)).cloned().collect();
-        prop_assert_eq!(r.detect_for(&text, Scheme::V2), want.clone());
-        // Without matches that overlap each other, `sagiri/v1` finds the same.
-        if all.windows(2).all(|w| w[0].end <= w[1].start) {
-            prop_assert_eq!(r.detect(&text), want);
-        }
+        check_against_regex(&term, &text)?;
+    }
+
+    #[test]
+    fn every_occurrence_of_a_repeated_term_is_found(
+        (term, text) in periodic_term().prop_flat_map(pieces_of)
+    ) {
+        prop_assume!(term.trim().chars().count() >= 2);
+        check_against_regex(&term, &text)?;
     }
 }

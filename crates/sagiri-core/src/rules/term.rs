@@ -47,7 +47,8 @@ pub(crate) fn validate_terms(terms: &[String]) -> Result<(), ConfigError> {
 /// assert_eq!(rule.detect("ab ab ab"), vec![0..5]);
 /// assert_eq!(rule.detect_for("ab ab ab", Scheme::V2), vec![0..5, 3..8]);
 ///
-/// // `a a` at the start follows `b`; under `sagiri/v2` the search tries again inside it.
+/// // The match `a a` at byte 1 follows `b` and is skipped; under `sagiri/v2` the search
+/// // tries again inside it and finds the `a a` at byte 3.
 /// let rule = TermRule::new(&["a a".to_string()])?;
 /// assert!(rule.detect("ba a a").is_empty());
 /// assert_eq!(rule.detect_for("ba a a", Scheme::V2), vec![3..6]);
@@ -109,11 +110,15 @@ impl Needle {
         for part in parts {
             match part.kind() {
                 HirKind::Literal(Literal(bytes)) => {
+                    // The parser writes a character as a literal only if case folding
+                    // gives it no other character: its set is its own class, disjoint from
+                    // the set of every other character.
                     for c in std::str::from_utf8(bytes).ok()?.chars() {
                         add(vec![(c, c)]);
                     }
                 }
                 HirKind::Class(Class::Unicode(class)) => {
+                    // A character with case variants: the class of all of them.
                     add(class
                         .ranges()
                         .iter()

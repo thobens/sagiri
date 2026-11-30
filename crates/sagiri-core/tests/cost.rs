@@ -5,6 +5,7 @@
 
 use std::time::{Duration, Instant};
 
+use sagiri_core::config::Allowlist;
 use sagiri_core::engine::Engine;
 use sagiri_core::key::{Key, Scheme};
 use sagiri_core::pseudo::Pseudonymizer;
@@ -222,44 +223,106 @@ fn terms_crossing_values_finish_under_v2() {
 /// and terms of which every match is skipped or starts inside a skipped one (ticket 0080).
 ///
 /// The search of `sagiri/v2` finds every occurrence in time linear in the length of the
-/// text, also for a term of the most characters allowed. The engine then checks each range
-/// it gets for line breaks, which costs the length of the range: with occurrences that
-/// overlap, the whole is O(n * m) for a text of n bytes and a term of m bytes (at most 1000
-/// characters). The engine cases use a term of 99 characters; the term of 999 characters
-/// is measured on the search alone.
+/// text. The engine then gets ranges whose lengths add up to about n * m for a text of n
+/// bytes and a term of m bytes; its check for line breaks and its allowlist check of the
+/// parts of a merged term must not cost the length of each range. Hence the term of the
+/// most characters allowed, with and without an allowlist.
 #[test]
 fn terms_overlapping_themselves_finish_under_v2() {
+    #[derive(PartialEq)]
+    enum Want {
+        /// The first and last occurrences are replaced. A piece of the text is no check
+        /// here: the replacement of a merged term this long holds any short piece
+        /// somewhere by chance.
+        Replaced,
+        /// The output is the input.
+        Kept,
+    }
     let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);
-    let long_words = "a ".repeat(50);
     let longest_words = "a ".repeat(500);
+    let longest_words = longest_words.trim();
     let long_letters = "b".repeat(1000);
-    // Each case with the term, the text and whether its first and last occurrences are
-    // replaced. A piece of the text is no check here: the replacement of a merged term this
-    // long holds any short piece somewhere by chance.
-    let cases = [
-        ("short words", "ab ab", build("", "ab ", ""), true),
-        ("long words", long_words.trim(), build("", "a ", ""), true),
-        ("skipped matches", &long_letters, build("", "b", ""), false),
-        ("skipped words", "a a", build("b", "a ", ""), true),
+    let mixed_case = build("", "a A ", "");
+    let cases: [(&str, &str, String, &[&str], Want); 8] = [
+        (
+            "short words",
+            "ab ab",
+            build("", "ab ", ""),
+            &[],
+            Want::Replaced,
+        ),
+        (
+            "longest words",
+            longest_words,
+            build("", "a ", ""),
+            &[],
+            Want::Replaced,
+        ),
+        (
+            "longest words, other entry",
+            longest_words,
+            build("", "a ", ""),
+            &["b b"],
+            Want::Replaced,
+        ),
+        (
+            "longest words, mixed case, other entry",
+            longest_words,
+            mixed_case.clone(),
+            &["b b"],
+            Want::Replaced,
+        ),
+        (
+            "longest words, allowed",
+            longest_words,
+            build("", "a ", ""),
+            &[longest_words],
+            Want::Kept,
+        ),
+        (
+            "longest words, mixed case, allowed",
+            longest_words,
+            mixed_case,
+            &[longest_words],
+            Want::Kept,
+        ),
+        (
+            "skipped matches",
+            &long_letters,
+            build("", "b", ""),
+            &[],
+            Want::Kept,
+        ),
+        (
+            "skipped words",
+            "a a",
+            build("b", "a ", ""),
+            &[],
+            Want::Replaced,
+        ),
     ];
-    for (name, term, text, replaced) in cases {
+    for (name, term, text, allow, want) in cases {
         let mut rules: Vec<Box<dyn Rule>> =
             vec![Box::new(TermRule::new(&[term.to_string()]).unwrap())];
         rules.extend(default_rules());
-        let e = Engine::new(Pseudonymizer::new(&key), rules);
+        let entries: Vec<String> = allow.iter().map(|a| a.to_string()).collect();
+        let e = Engine::new(Pseudonymizer::new(&key), rules)
+            .with_allowlist(Allowlist::new(&entries).unwrap());
         let t = Instant::now();
         let out = e.obfuscate(&text);
         let took = t.elapsed();
         assert!(took < LIMIT, "{name}: {took:?}");
         assert_eq!(out.len(), text.len(), "{name}");
-        if replaced {
-            let n = text.len();
+        let n = text.len();
+        if want == Want::Replaced {
             assert_ne!(out[..12], text[..12], "{name}");
             assert_ne!(out[n - 12..], text[n - 12..], "{name}");
+        } else {
+            assert!(out == text, "{name}");
         }
     }
     for (name, term, text) in [
-        ("longest words", longest_words.trim(), build("", "a ", "")),
+        ("longest words", longest_words, build("", "a ", "")),
         ("longest letters", &long_letters, build("", "b", "")),
     ] {
         let rule = TermRule::new(&[term.to_string()]).unwrap();

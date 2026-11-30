@@ -250,13 +250,14 @@ impl Engine {
         // in the fragment are replaced and the recursion ends.
         let flat = depth > MAX_DEPTH;
         let scheme = self.pseudo.scheme();
+        let breaks = line_breaks(text);
         let mut candidates = Vec::new();
         for (rule, r) in self.rules.iter().enumerate() {
             if flat && r.nests() {
                 continue;
             }
             for range in r.detect_for(text, scheme) {
-                if valid_range(text, &range) {
+                if valid_range(text, &breaks, &range) {
                     candidates.push(Candidate {
                         range,
                         rule,
@@ -336,8 +337,29 @@ impl Engine {
     /// that starts inside it and ends after it. The allowlist keeps a merged term only if
     /// it keeps every part on its own; it is not checked against the merged text, which
     /// no single term covers.
+    ///
+    /// A part is not checked once an earlier part of the same term is not allowed, and a
+    /// part with the same text as the part checked before it, ignoring ASCII case, reuses
+    /// that answer. A term
+    /// that overlaps itself (`a a a …` with the term `a a`) has as many parts as
+    /// occurrences; without this the check would cost the length of the term for each.
     fn merge_terms(&self, text: &str, candidates: &[Candidate]) -> Vec<Candidate> {
         let mut terms: Vec<Candidate> = Vec::new();
+        // The text of the last part checked, and whether the allowlist keeps it.
+        let mut last: Option<(&str, bool)> = None;
+        let mut allows = |range: Range<usize>| -> bool {
+            let part = &text[range];
+            // The allowlist ignores ASCII case, so a part that differs only in it gets the
+            // same answer.
+            if let Some((prev, allowed)) = last
+                && (prev == part || prev.eq_ignore_ascii_case(part))
+            {
+                return allowed;
+            }
+            let allowed = self.allow.matches(part);
+            last = Some((part, allowed));
+            allowed
+        };
         for c in candidates {
             if self.rules[c.rule].kind() != Kind::Term {
                 continue;
@@ -347,11 +369,11 @@ impl Engine {
                     if c.range.end > t.range.end {
                         // A new part. The first part's allowance is decided only now, when
                         // the term gets a second part.
-                        let first = t
-                            .allowed
-                            .unwrap_or_else(|| self.allow.matches(&text[t.range.clone()]));
-                        let part = self.allow.matches(&text[c.range.clone()]);
-                        t.allowed = Some(first && part);
+                        let first = match t.allowed {
+                            Some(allowed) => allowed,
+                            None => allows(t.range.clone()),
+                        };
+                        t.allowed = Some(first && allows(c.range.clone()));
                         t.range.end = c.range.end;
                     }
                 }
@@ -406,12 +428,27 @@ fn crossing_term(terms: &[Range<usize>], range: &Range<usize>) -> Option<usize> 
     (t.start > range.start && t.end > range.end).then_some(t.start)
 }
 
-fn valid_range(text: &str, r: &Range<usize>) -> bool {
+/// The byte offsets of every `\n` and `\r` in `text`, in order.
+fn line_breaks(text: &str) -> Vec<usize> {
+    text.bytes()
+        .enumerate()
+        .filter(|&(_, b)| b == b'\n' || b == b'\r')
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// True if `r` is a non-empty range of `text` on character boundaries without a line
+/// break. `breaks` holds the line breaks of `text` (see [`line_breaks`]), so the check
+/// costs O(log n), not the length of the range: the ranges of a term that overlaps itself
+/// add up to far more than the length of the text.
+fn valid_range(text: &str, breaks: &[usize], r: &Range<usize>) -> bool {
     r.start < r.end
         && r.end <= text.len()
         && text.is_char_boundary(r.start)
         && text.is_char_boundary(r.end)
-        && !text[r.clone()].contains(['\n', '\r'])
+        && breaks
+            .get(breaks.partition_point(|&b| b < r.start))
+            .is_none_or(|&b| b >= r.end)
 }
 
 /// Builds the output text. Findings for which `include` is false keep their original.
