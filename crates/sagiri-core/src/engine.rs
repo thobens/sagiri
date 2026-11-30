@@ -78,14 +78,16 @@ impl fmt::Debug for Rendered {
 /// When matches of several rules overlap, the match that starts first wins; of matches
 /// with the same start the longest wins, and of those the one of the earlier rule.
 ///
-/// Under [`Scheme::V2`] terms ([`Kind::Term`]) are first resolved among themselves in the
-/// same way. A term that wins there and starts inside a match of another rule and ends
-/// after it then wins over that match. The part of the match before the term becomes one
-/// finding of the match's kind: its letters and digits are mimicked as a whole, nothing of
-/// the match is searched again. If the whole match is allowed or would not be replaced (a
-/// reserved name), the part stays as it is. A term that lies wholly inside a match of
-/// another rule is left to that match, and a term that lost to an overlapping term cuts
-/// nothing.
+/// Under [`Scheme::V2`] terms ([`Kind::Term`]) that overlap each other are first merged
+/// into one term that spans them all, so that no byte of any of them stays. The rule of
+/// the term that starts first replaces the merged text as one term; for
+/// [`TermRule`](crate::rules::term::TermRule) the replacement derives from the merged text,
+/// as if it were a term of its own. A term, merged or not, that starts inside a match of
+/// another rule and ends after it then wins over that match. The part of the match before
+/// the term becomes one finding of the match's kind: its letters and digits are mimicked
+/// as a whole, nothing of the match is searched again. If the whole match is allowed or
+/// would not be replaced (a reserved name), the part stays as it is. A term that lies
+/// wholly inside a match of another rule is left to that match.
 ///
 /// ```
 /// use sagiri_core::key::Scheme;
@@ -254,10 +256,18 @@ impl Engine {
         }
         candidates.sort_by_key(order);
 
-        // Under `sagiri/v2` a term that starts inside a value of another rule and ends
-        // after it wins over that value (see `Engine`).
+        // Under `sagiri/v2` overlapping terms are merged into one, and a term that starts
+        // inside a value of another rule and ends after it wins over that value (see
+        // `Engine`).
         let terms = if scheme >= Scheme::V2 {
-            self.resolve_terms(&candidates)
+            let merged = self.merge_terms(&candidates);
+            candidates.retain(|c| self.rules[c.rule].kind() != Kind::Term);
+            candidates.extend(merged.iter().map(|t| Candidate {
+                range: t.range.clone(),
+                rule: t.rule,
+            }));
+            candidates.sort_by_key(order);
+            merged.into_iter().map(|t| t.range).collect()
         } else {
             Vec::new()
         };
@@ -306,15 +316,26 @@ impl Engine {
         findings
     }
 
-    /// The terms among `candidates` (sorted by [`order`]) as the engine resolves terms
-    /// among themselves: sorted by start, without overlaps.
-    fn resolve_terms(&self, candidates: &[Candidate]) -> Vec<Range<usize>> {
-        let mut terms: Vec<Range<usize>> = Vec::new();
+    /// The terms among `candidates` (sorted by [`order`]), with every group of terms that
+    /// overlap each other merged into one candidate that spans them all: sorted by start,
+    /// without overlaps. A merged candidate keeps the rule of the term that starts first.
+    ///
+    /// A term inside another term merges into it unchanged, so without terms that overlap
+    /// partially the result is the terms that win under the usual order.
+    fn merge_terms(&self, candidates: &[Candidate]) -> Vec<Candidate> {
+        let mut terms: Vec<Candidate> = Vec::new();
         for c in candidates {
-            if self.rules[c.rule].kind() == Kind::Term
-                && terms.last().is_none_or(|t| t.end <= c.range.start)
-            {
-                terms.push(c.range.clone());
+            if self.rules[c.rule].kind() != Kind::Term {
+                continue;
+            }
+            match terms.last_mut() {
+                Some(t) if c.range.start < t.range.end => {
+                    t.range.end = t.range.end.max(c.range.end);
+                }
+                _ => terms.push(Candidate {
+                    range: c.range.clone(),
+                    rule: c.rule,
+                }),
             }
         }
         terms
@@ -844,6 +865,51 @@ mod tests {
                     findings.iter().any(|f| f.kind == Kind::Term && f.span == (t..t + 2)),
                     "term at {}", t
                 );
+            }
+            let r = render(&text, &findings, |_| true);
+            prop_assert_eq!(r.text, v2.obfuscate(&text));
+        }
+
+        #[test]
+        fn overlapping_terms_are_merged_under_v2(text in "[abcx.]{0,30}") {
+            let rules = || -> Vec<Box<dyn Rule>> {
+                vec![
+                    lit(Kind::Term, "ab", "T"),
+                    lit(Kind::Term, "bc", "U"),
+                    lit(Kind::Term, "cb", "V"),
+                    lit(Kind::Term, "abcx", "W"),
+                    lit(Kind::Url, "xa", "X"),
+                ]
+            };
+            let v1 = engine(rules());
+            let v2 = engine_v2(rules());
+            let mut terms: Vec<Range<usize>> = Vec::new();
+            for needle in ["ab", "bc", "cb", "abcx"] {
+                terms.extend(text.match_indices(needle).map(|(i, m)| i..i + m.len()));
+            }
+            let partial = terms.iter().any(|a| {
+                terms.iter().any(|b| a.start < b.start && b.start < a.end && a.end < b.end)
+            });
+            let crossed = terms.iter().any(|t| t.start > 0 && text[t.start - 1..].starts_with("xa"));
+            if !partial && !crossed {
+                prop_assert_eq!(v1.obfuscate(&text), v2.obfuscate(&text));
+            }
+            // Under v2 every byte of every term lies in one term finding.
+            let findings = v2.analyze(&text);
+            for t in &terms {
+                prop_assert!(
+                    findings.iter().any(|f| f.kind == Kind::Term
+                        && f.span.start <= t.start && t.end <= f.span.end),
+                    "term at {:?}", t
+                );
+            }
+            // A term finding covers only bytes of terms, and its ends are those of terms.
+            for f in findings.iter().filter(|f| f.kind == Kind::Term) {
+                prop_assert!(terms.iter().any(|t| t.start == f.span.start));
+                prop_assert!(terms.iter().any(|t| t.end == f.span.end));
+                for i in f.span.clone() {
+                    prop_assert!(terms.iter().any(|t| t.contains(&i)));
+                }
             }
             let r = render(&text, &findings, |_| true);
             prop_assert_eq!(r.text, v2.obfuscate(&text));

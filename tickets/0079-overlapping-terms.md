@@ -1,7 +1,7 @@
 ---
 id: "0079"
 title: Replace every byte of terms that overlap each other
-status: todo
+status: done
 depends_on: ["0077"]
 ---
 

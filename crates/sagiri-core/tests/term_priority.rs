@@ -203,11 +203,118 @@ fn terms_that_do_not_win() {
         e.obfuscate("https://build.acme-corp.com/?Falcon=1"),
         "https://isisa.redo-obud.com/?Falcon=3"
     );
-    // A term that loses to an overlapping term cuts nothing.
-    let e = engine_with(Scheme::V2, &["build.acme-corp.com", "acme-corp.com Falcon"]);
-    for text in ["x.build.acme-corp.com Falcon", "build.acme-corp.com Falcon"] {
+}
+
+/// One case of [`OVERLAPPING`].
+type Overlap = (
+    &'static [&'static str],
+    &'static str,
+    (usize, usize),
+    &'static str,
+    &'static str,
+);
+
+/// Pairs of terms that overlap each other, with inputs where they do. Each case: terms,
+/// text, the byte range of the merged term, the output under `sagiri/v1`, the output
+/// under `sagiri/v2`.
+const OVERLAPPING: [Overlap; 5] = [
+    (
+        &["build.acme-corp.com", "acme-corp.com Falcon"],
+        "build.acme-corp.com Falcon",
+        (0, 26),
+        "bazod.suvu-pigo.gun Falcon",
+        "zutom.gota-feze.kef Mofovu",
+    ),
+    (
+        &["build.acme-corp.com", "acme-corp.com Falcon"],
+        "x.build.acme-corp.com Falcon",
+        (2, 28),
+        "b.ovone.fase-efup.com Falcon",
+        "i.zutom.gota-feze.kef Mofovu",
+    ),
+    (
+        &["acme-corp", "corp.com Falcon"],
+        "acme-corp.com Falcon",
+        (0, 20),
+        "fase-efup.com Falcon",
+        "asin-fipo.afe Onegal",
+    ),
+    (
+        &["acme-corp", "corp.com Falcon"],
+        "build.acme-corp.com Falcon",
+        (6, 26),
+        "ovone.fase-efup.com Falcon",
+        "lilim.asin-fipo.afe Onegal",
+    ),
+    (
+        &["acme-corp", "corp.com Falcon"],
+        "x.build.acme-corp.com Falcon",
+        (8, 28),
+        "b.ovone.fase-efup.com Falcon",
+        "u.amoba.asin-fipo.afe Onegal",
+    ),
+];
+
+#[test]
+fn overlapping_terms_keep_no_byte() {
+    for (terms, text, (start, end), _, want) in OVERLAPPING {
+        let e = engine_with(Scheme::V2, terms);
         let out = e.obfuscate(text);
-        assert!(out.ends_with(" Falcon"), "{text} -> {out}");
+        assert_eq!(out, want, "{terms:?}: {text}");
+        // The terms are merged into one term finding that covers both.
+        let findings = e.analyze(text);
+        let merged = &text[start..end];
+        let f = findings
+            .iter()
+            .find(|f| f.kind == Kind::Term && f.span == (start..end))
+            .unwrap_or_else(|| panic!("{terms:?}: no merged term in {text:?}"));
+        for term in terms {
+            let at = merged.find(term).unwrap();
+            assert!(f.span.start + at + term.len() <= f.span.end);
+        }
+        // Its replacement is that of the merged text as a term of its own.
+        assert_eq!(
+            f.replacement,
+            engine_with(Scheme::V2, &[merged]).obfuscate(merged),
+            "{terms:?}: {text}"
+        );
+        // No word of either term stays.
+        for word in terms.iter().flat_map(|t| t.split(['.', '-', ' '])) {
+            assert!(!out.contains(word), "{text} -> {out} keeps {word}");
+        }
+    }
+}
+
+#[test]
+fn sagiri_v1_keeps_overlapping_terms_as_before() {
+    for (terms, text, _, want, _) in OVERLAPPING {
+        let e = engine_with(Scheme::V1, terms);
+        assert_eq!(e.obfuscate(text), want, "{terms:?}: {text}");
+    }
+}
+
+/// Terms of which one lies inside the other, or that do not overlap, are not merged: the
+/// output is that of the engine before overlapping terms were merged.
+#[test]
+fn terms_that_do_not_overlap_partially_are_unchanged() {
+    let terms = [
+        "build.acme-corp.com",
+        "acme-corp.com Falcon",
+        "Falcon",
+        "build",
+    ];
+    let e = engine_with(Scheme::V2, &terms);
+    for (text, want) in [
+        (
+            "see build.acme-corp.com and Falcon",
+            "see nefak.usom-mife.uno and Kavuvo",
+        ),
+        ("acme-corp.com Falcon", "asin-fipo.afe Onegal"),
+        ("build build.acme-corp.com", "peduz nefak.usom-mife.uno"),
+        ("build/acme-corp.com Falcon", "peduz/asin-fipo.afe Onegal"),
+        ("Falcon build.acme-corp.com", "Kavuvo nefak.usom-mife.uno"),
+    ] {
+        assert_eq!(e.obfuscate(text), want, "{text}");
     }
 }
 

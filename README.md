@@ -381,10 +381,13 @@ before, or no longer.
   keeps which positions of `2001:db8:abcd::` hold a digit or a letter and where `::` is,
   and is no valid address). That part gets its own replacement, not the one the same text gets elsewhere.
   `sagiri --upgrade-scheme` moves the key.
-- **Terms that overlap each other.** Where two terms overlap, the one that starts first
-  wins, and the other is not replaced as a term. With the terms `build.acme-corp.com` and
-  `acme-corp.com Falcon`, `build.acme-corp.com Falcon` keeps `Falcon`, also under
-  `sagiri/v2`.
+- **Terms that overlap each other, with a key under `sagiri/v1`.** Where two terms
+  overlap, the one that starts first wins, and the other is not replaced as a term. With
+  the terms `build.acme-corp.com` and `acme-corp.com Falcon`, `build.acme-corp.com Falcon`
+  keeps `Falcon`. A key under `sagiri/v2` replaces overlapping terms as one term that spans
+  them all: `build.acme-corp.com Falcon` gets the replacement it would get as a term of
+  its own, not one derived from that of `build.acme-corp.com` alone.
+  `sagiri --upgrade-scheme` moves the key.
 - **The rest of a value that starts inside a term and goes on after it.** The term is
   replaced, the rest stays: with the term `Project Falcon`, `.acme-corp.com` in
   `Project Falcon.acme-corp.com` stays.
