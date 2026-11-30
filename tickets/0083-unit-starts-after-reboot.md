@@ -1,7 +1,7 @@
 ---
 id: "0083"
 title: Start the enabled systemd unit in an X session that never reaches graphical-session.target
-status: todo
+status: done
 depends_on: ["0033", "0062", "0081", "0082"]
 ---
 

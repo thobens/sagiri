@@ -46,13 +46,17 @@ archive="dist/$name.tar.gz"
 staging="$(mktemp -d)"
 trap 'rm -rf "$staging"' EXIT
 
-# USERUNITDIR is unset so that only the Makefile default applies.
-env -u USERUNITDIR make --no-print-directory install \
+# USERUNITDIR and XINITRCDIR are unset so that only the Makefile defaults apply.
+env -u USERUNITDIR -u XINITRCDIR make --no-print-directory install \
     DESTDIR="$staging/root" PREFIX=/usr/local >&2
 
 tree="$staging/$name"
 mkdir -p "$tree"
 cp -R "$staging/root/usr/local/." "$tree/"
+# The X session fragment is installed outside the prefix, under /etc (Linux only).
+if [ -d "$staging/root/etc" ]; then
+    cp -R "$staging/root/etc" "$tree/etc"
+fi
 for file in LICENSE-MIT LICENSE-APACHE README.md; do
     install -m 644 "$file" "$tree/$file"
 done

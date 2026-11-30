@@ -81,7 +81,14 @@ install -m 755 sagiri-<version>-<target>/bin/* ~/.local/bin/
 On Linux the archive also contains the systemd user unit
 `lib/systemd/user/sagiri-session.service`. Its `ExecStart=` points to
 `/usr/local/bin/sagiri-session`. Copy it as described in
-[Starting with systemd](#starting-with-systemd).
+[Starting with systemd](#starting-with-systemd). The Linux archive also holds the X session
+fragment `etc/X11/xinit/xinitrc.d/90-sagiri-session.sh`, which starts the enabled unit in an
+X session that never reaches `graphical-session.target`. It is copied with mode 755:
+
+```
+sudo install -m 755 sagiri-<version>-<target>/etc/X11/xinit/xinitrc.d/90-sagiri-session.sh \
+    /etc/X11/xinit/xinitrc.d/
+```
 
 ### From source
 
@@ -100,6 +107,12 @@ On Linux, `make install` also installs the systemd user unit `sagiri-session.ser
 [Starting with systemd](#starting-with-systemd). An install into the home directory needs
 `USERUNITDIR=~/.local/share/systemd/user`, as in the example above, because
 `~/.local/lib/systemd/user` is not on the search path of the user manager.
+
+With the unit, and with `PREFIX` `/usr` or `/usr/local`, `make install` also installs the X
+session fragment `90-sagiri-session.sh` to `$XINITRCDIR` (default
+`/etc/X11/xinit/xinitrc.d`); see [Starting with systemd](#starting-with-systemd). For any
+other `PREFIX` the default is empty. `XINITRCDIR=<dir>` installs it elsewhere, an empty
+`XINITRCDIR=` installs no fragment.
 
 To build for another platform, name its Rust target triple in `TARGET`:
 
@@ -135,7 +148,9 @@ sudo pacman -R sagiri-bin
 The package installs `sagiri`, `sagiri-cli` and `sagiri-session` to `/usr/bin`, the systemd
 user unit to `/usr/lib/systemd/user/sagiri-session.service` (with
 `ExecStart=/usr/bin/sagiri-session run`) and the license files to
-`/usr/share/licenses/sagiri-bin`. It does not enable the unit. The optional dependency
+`/usr/share/licenses/sagiri-bin`. From the first release whose archive holds it, the package
+also installs the X session fragment `/etc/X11/xinit/xinitrc.d/90-sagiri-session.sh`. It
+does not enable the unit. The optional dependency
 `libnotify` provides the desktop notifications of session mode.
 
 The package holds a published release, the same binaries as its archive, not the checkout.
@@ -641,9 +656,17 @@ systemctl --user enable --now sagiri-session.service
 
 `systemctl --user disable --now sagiri-session.service` stops and disables it again.
 
-- The unit is started by `graphical-session.target`. A window manager session that never
-  reaches that target (plain i3 started from a display manager, for example) starts the
-  unit from its config instead:
+- The unit is started by `graphical-session.target`. In an X session that never reaches
+  that target (plain i3 started from a display manager, for example) the fragment
+  `/etc/X11/xinit/xinitrc.d/90-sagiri-session.sh` starts it; the display manager or
+  `xinitrc` sources that directory when the X session starts. Both only start an enabled
+  unit: the fragment does nothing for a user who did not enable it.
+- The fragment is installed by `make install` with `PREFIX` `/usr` or `/usr/local`, and by
+  the Arch package from the first release that contains it. It is not there, or not read,
+  after an install into the home directory, on a system whose X session start-up does not
+  source `/etc/X11/xinit/xinitrc.d` (Debian and Ubuntu, for example), and with a
+  `~/.xinitrc` that does not source it. There the window manager starts the unit from its
+  config instead:
 
   ```
   exec --no-startup-id systemctl --user start sagiri-session.service
@@ -687,6 +710,18 @@ cleared first:
 systemctl --user reset-failed sagiri-session.service
 systemctl --user restart sagiri-session.service
 ```
+
+If the unit is not running:
+
+- It is a user unit. Every command needs `--user`; a plain `systemctl start
+  sagiri-session.service` asks the system manager, which does not find it.
+- `systemctl --user status sagiri-session.service` tells the cases apart:
+  - `inactive (dead)` with no condition named: nothing asked for the start. The unit is not
+    enabled, or the session neither reached `graphical-session.target` nor sourced the
+    fragment.
+  - a failed condition (`ConditionEnvironment=DISPLAY` or `!WAYLAND_DISPLAY`): `DISPLAY` is
+    missing from the environment of the user manager, or `WAYLAND_DISPLAY` is set.
+  - `failed`: the process exited with an error; the journal names the reason.
 
 The i3 lines above remain the way to start session mode without systemd.
 

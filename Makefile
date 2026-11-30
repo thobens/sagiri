@@ -62,6 +62,19 @@ UNIT_SRC        := packaging/systemd/sagiri-session.service.in
 UNIT_FILE       := $(DESTDIR)$(USERUNITDIR_DIR)/sagiri-session.service
 UNIT_BINDIR     := $(subst |,\|,$(subst &,\&,$(subst \,\\,$(PREFIX_DIR)/bin)))
 
+# The X session fragment starts the enabled unit in a session that never reaches
+# graphical-session.target. It is installed with the unit, to XINITRCDIR, which the X
+# session start-up sources. That directory is outside the prefix, so the default is set for
+# the two system prefixes only; an empty XINITRCDIR installs no fragment.
+ifneq ($(filter /usr /usr/local,$(PREFIX_DIR)),)
+XINITRCDIR      ?= /etc/X11/xinit/xinitrc.d
+else
+XINITRCDIR      ?=
+endif
+XINITRCDIR_DIR  := $(patsubst ~/%,$(HOME)/%,$(patsubst ~,$(HOME),$(XINITRCDIR)))
+XSESSION_SRC    := packaging/xsession/90-sagiri-session.sh
+XSESSION_FILE   := $(DESTDIR)$(XINITRCDIR_DIR)/90-sagiri-session.sh
+
 .DEFAULT_GOAL := all
 
 .PHONY: all build release $(BINS) install uninstall pkg check audit clean help
@@ -95,12 +108,22 @@ ifeq ($(UNIT_OS),Linux)
 		{ rm -f '$(UNIT_FILE).tmp'; exit 1; }
 	chmod 644 '$(UNIT_FILE).tmp'
 	mv -f '$(UNIT_FILE).tmp' '$(UNIT_FILE)'
+ifneq ($(XINITRCDIR_DIR),)
+	install -d '$(DESTDIR)$(XINITRCDIR_DIR)'
+	install -m 755 '$(XSESSION_SRC)' '$(XSESSION_FILE)'
+endif
+ifeq ($(DESTDIR),)
+	@echo 'Enable the unit with: systemctl --user enable --now sagiri-session.service'
+endif
 endif
 
 uninstall:
 	rm -f $(foreach b,$(BINS),'$(BINDIR)/$(b)')
 ifeq ($(UNIT_OS),Linux)
 	rm -f '$(UNIT_FILE)'
+ifneq ($(XINITRCDIR_DIR),)
+	rm -f '$(XSESSION_FILE)'
+endif
 endif
 
 # Packages the published release that packaging/arch/PKGBUILD names: makepkg downloads its
@@ -129,7 +152,8 @@ help:
 	@echo '  sagiri-session  release build of that binary only'
 	@echo '  install         copy the release binaries to $$(DESTDIR)$$(PREFIX)/bin (does not build);'
 	@echo '                  for Linux also the systemd user unit to $$(DESTDIR)$$(USERUNITDIR)'
-	@echo '  uninstall       remove them and the unit from there'
+	@echo '                  and the X session fragment to $$(DESTDIR)$$(XINITRCDIR)'
+	@echo '  uninstall       remove them, the unit and the fragment from there'
 	@echo '  pkg             download the published release that the PKGBUILD names and'
 	@echo '                  package it for Arch Linux in packaging/arch (makepkg -f);'
 	@echo '                  builds nothing from the checkout'
@@ -147,6 +171,10 @@ help:
 	@echo '  USERUNITDIR  = $(USERUNITDIR)'
 	@echo '                 same ~ expansion as PREFIX; for an install into the home'
 	@echo '                 directory use ~/.local/share/systemd/user'
+	@echo '  XINITRCDIR   = $(XINITRCDIR)'
+	@echo '                 X session fragment that starts the enabled unit; default'
+	@echo '                 /etc/X11/xinit/xinitrc.d if PREFIX is /usr or /usr/local, else'
+	@echo '                 empty. Empty installs no fragment. Same ~ expansion as PREFIX'
 	@echo '  TARGET       = $(TRIPLE)'
 	@echo '                 Rust target triple, from: $(TARGET_SOURCE). Set on the command'
 	@echo '                 line, else taken from CARGO_BUILD_TARGET, else empty for the'
