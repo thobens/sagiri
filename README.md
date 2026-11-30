@@ -68,7 +68,8 @@ gh attestation verify sagiri-<version>-<target>.tar.gz --repo thobens/sagiri \
   any workflow of the repository, on any branch, would pass. The check names the tag, not
   a commit: if the tag is moved to another commit and the workflow runs again, the new
   archive has a matching attestation too. Immutable releases and a ruleset that protects
-  the tags prevent that.
+  the tags prevent that. The archive is built from the tagged commit with the version in
+  `Cargo.toml` and `Cargo.lock` set to the version of the tag.
 
 Unpack the archive and copy `bin/*` to a directory on the `PATH`:
 
@@ -882,34 +883,47 @@ workflow (`.github/workflows/audit.yml`).
 
 ## Releasing
 
-A tag `v<version>` on `master` starts `.github/workflows/release.yml`. It runs
-`scripts/check.sh`, builds the three archives natively on Linux x86_64, Linux arm64 and
-macOS arm64 with `cargo auditable`, checks the binaries with `scripts/audit.sh`, attests the
-build provenance of each archive and publishes the release with the archives and
-`SHA256SUMS`. A manual run (`workflow_dispatch`) is a dry run: it builds the same archives
-as workflow artifacts and publishes nothing.
+A release is one step: create the tag `v<version>` on a commit of `master` and push it. The
+version is higher than the one in `Cargo.toml`.
 
-1. Set the version in the workspace `Cargo.toml`.
-2. Run `cargo build` once, so that `Cargo.lock` follows.
-3. Merge to `master`.
-4. Create the tag `v<version>` on that commit and push the tag:
+```
+git tag v<version>
+git push origin v<version>
+```
 
-   ```
-   git tag v<version>
-   git push origin v<version>
-   ```
+The tag starts `.github/workflows/release.yml`:
 
-5. After the release is published: download the two Linux archives and check them with
-   `gh attestation verify` as [From a release](#from-a-release) describes. Then set
-   `pkgver=<version>`, `pkgrel=1` and the two checksums (`sha256sums_x86_64`,
-   `sha256sums_aarch64`) from `SHA256SUMS` of the release in `packaging/arch/PKGBUILD`, run
-   `make pkg`, and commit the PKGBUILD to `master`.
+- It checks the tag (`scripts/release-tag-check.sh <tag>`).
+- It sets the workspace version in its checkout to the version of the tag
+  (`scripts/set-version.sh <version>`). That changes the version line of `Cargo.toml` and
+  the two workspace entries of `Cargo.lock`, and nothing else.
+- It runs `scripts/check.sh`, builds the three archives natively on Linux x86_64, Linux
+  arm64 and macOS arm64 with `cargo auditable`, checks the binaries with
+  `scripts/audit.sh`, attests the build provenance of each archive and publishes the
+  release with the archives and `SHA256SUMS`.
+- After the release is published, the job `record` commits the version and the PKGBUILD
+  of the release to `master` as `github-actions[bot]`, with the message
+  `Set the version to <version>`. It writes them with `scripts/release-record.sh`, which
+  takes the two checksums of the PKGBUILD from the published `SHA256SUMS`. They come from
+  the run that built and attested the archives, not from a copy by hand.
 
-Between a release and that commit the PKGBUILD names the release before it.
+A manual run (`workflow_dispatch`) is a dry run: it builds the same archives as workflow
+artifacts and publishes nothing. Started from a tag, it builds what the release of that
+tag would build; started from a branch, it builds the workspace version.
 
-The workflow fails unless the tag is `v` followed by the workspace version and the tagged
-commit is on `master` (`scripts/release-tag-check.sh <tag>`). `scripts/package.sh <target>`
-packs the release binaries that are already built into `dist/`.
+`Cargo.toml` on `master` names the last recorded release. At the tagged commit it names the
+release before it, so building a release from its tag needs
+`scripts/set-version.sh <version>` first.
+
+Between the publication and the commit of `record` the PKGBUILD names the release before
+it. If `record` fails, run the job again, or download `SHA256SUMS` of the release, run
+`scripts/release-record.sh <version> <path of SHA256SUMS>` and commit the result to
+`master`.
+
+The workflow fails unless the tag is `v` followed by a version `X.Y.Z` that is not lower
+than the workspace version, and the tagged commit is on `master`
+(`scripts/release-tag-check.sh <tag>`). `scripts/package.sh <target>` packs the release
+binaries that are already built into `dist/`.
 
 With the repository setting for immutable releases enabled (Settings, General, Releases),
 a published release cannot be changed or repeated: its tag and assets are fixed. A mistake

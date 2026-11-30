@@ -4,10 +4,10 @@
 # Nothing is compiled and the checkout is not read. Run `make pkg` in the repository root,
 # or `makepkg -f` in this directory.
 #
-# Updating to a new release, after it is published: check the two Linux archives with
-# `gh attestation verify` (README.md, "From a release"), set pkgver to the new version and
-# pkgrel=1, and copy the lines of the two archives from the file SHA256SUMS of the release
-# into sha256sums_x86_64 and sha256sums_aarch64. Never use SKIP.
+# pkgver, pkgrel and the two checksums are written by the release workflow after it
+# publishes a release, with scripts/release-record.sh and the file SHA256SUMS of that
+# release. The same by hand, in the repository root: download SHA256SUMS of the release
+# v<version> and run `scripts/release-record.sh <version> <path of SHA256SUMS>`.
 
 pkgname=sagiri-bin
 pkgver=0.1.2

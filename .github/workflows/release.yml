@@ -1,9 +1,19 @@
 name: Release
 
-# A tag push builds, attests and publishes a release. A manual run is a dry run: it
-# builds the same archives as workflow artifacts and publishes nothing. The steps that
-# attest and publish are gated on the event, not on the ref, because a manual run can be
-# started from a tag too.
+# A tag push v<version> builds, attests and publishes a release. A manual run is a dry
+# run: it builds the same archives as workflow artifacts and publishes nothing. The steps
+# that attest and publish are gated on the event, not on the ref, because a manual run can
+# be started from a tag too.
+#
+# The tag is the only place where the version is typed. On a tag ref, `verify` and `build`
+# set the workspace version to the version of the tag in their checkout
+# (scripts/set-version.sh) before they check, build and pack; the tag check refuses a
+# version lower than the one in Cargo.toml. These steps are gated on the ref, so a dry run
+# from a tag builds what the release of that tag would build, and a dry run from a branch
+# builds the workspace version. After the release is published, `record` checks out the
+# tip of master, brings Cargo.toml, Cargo.lock and packaging/arch/PKGBUILD to the release
+# with scripts/release-record.sh and the published SHA256SUMS, and pushes that commit to
+# master. A push with the GITHUB_TOKEN starts no workflow.
 
 on:
   push:
@@ -41,6 +51,11 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: scripts/release-tag-check.sh "$TAG"
+      - name: Set the workspace version from the tag
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: scripts/set-version.sh "${TAG#v}"
       - run: scripts/check.sh
 
   build:
@@ -78,6 +93,13 @@ jobs:
           cargo install --locked
           cargo-audit@$CARGO_AUDIT_VERSION
           cargo-auditable@$CARGO_AUDITABLE_VERSION
+      # On the ref, like in `verify`: the binaries, their --version and the archive name
+      # carry the version of the tag.
+      - name: Set the workspace version from the tag
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: scripts/set-version.sh "${TAG#v}"
       - run: make release CARGO='cargo auditable'
       - run: >-
           scripts/audit.sh
@@ -151,3 +173,50 @@ jobs:
         run: gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS
       - name: Publish the release
         run: gh release edit "$TAG" --draft=false
+
+  record:
+    needs: publish
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      # The tip of master, not the tag. The credentials stay in the checkout, so that the
+      # last step can push. A run of this job again starts from the new tip.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          persist-credentials: true
+      - run: rustup toolchain install
+      - name: Download SHA256SUMS of the release
+        run: >-
+          gh release download "$TAG"
+          --pattern SHA256SUMS
+          --dir "$RUNNER_TEMP/release"
+      - name: Bring the version and the PKGBUILD to the release
+        run: scripts/release-record.sh "${TAG#v}" "$RUNNER_TEMP/release/SHA256SUMS"
+      - name: Commit and push to master
+        run: |
+          version="${TAG#v}"
+          changed="$(git status --porcelain)"
+          if [ -z "$changed" ]; then
+            echo "master already records $version: nothing to record"
+            exit 0
+          fi
+          # Only the three files are committed; anything else is a fault of the script.
+          other="$(git status --porcelain -- . \
+            ':!Cargo.toml' ':!Cargo.lock' ':!packaging/arch/PKGBUILD')"
+          if [ -n "$other" ]; then
+            echo "release-record.sh changed other files:" >&2
+            printf '%s\n' "$other" >&2
+            exit 1
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- Cargo.toml Cargo.lock packaging/arch/PKGBUILD
+          git commit -m "Set the version to $version"
+          git push origin HEAD:master

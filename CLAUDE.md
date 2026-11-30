@@ -10,6 +10,7 @@ Obfuscates pasted text with consistent, key-derived fake values. Rust workspace,
 - Quality gate: `scripts/check.sh` (fmt, dependency invariants via `scripts/check-deps.sh`, clippy with `-D warnings`, tests)
 - Single test: `cargo test -p <crate> <test_name>`
 - Vulnerability check: `scripts/audit.sh` (`cargo auditable` release build, `cargo audit bin`; needs network, not in `check.sh`)
+- Release: push the tag `v<version>`; the release workflow sets the workspace version and `pkgver` from the tag (`scripts/set-version.sh`, `scripts/release-record.sh`), so they are not edited by hand
 
 ## Layout
 

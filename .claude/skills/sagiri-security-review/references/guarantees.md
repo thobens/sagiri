@@ -218,8 +218,10 @@ Adversaries: A5, A7.
 
 - No `unsafe` in the workspace (`unsafe_code = "forbid"`), and no dependency feature that
   re-enables it (`x11rb`'s `allow-unsafe-code`).
-- Release binaries are built with `cargo auditable`, audited against RustSec, and
-  published with a build provenance attestation from pinned actions.
+- Release binaries are built from the tagged commit with the workspace version set from
+  the tag (`scripts/set-version.sh`, which changes only the version in `Cargo.toml` and
+  the two workspace entries of `Cargo.lock`), with `cargo auditable`, audited against
+  RustSec, and published with a build provenance attestation from pinned actions.
 - An automatic dependency update cannot change a replacement: the golden vectors fail
   first.
 - An automatic dependency update that changes what is *detected* is caught by a test, or

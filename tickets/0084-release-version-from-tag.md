@@ -1,7 +1,7 @@
 ---
 id: "0084"
 title: Take the release version from the tag and record it on master
-status: todo
+status: done
 depends_on: ["0035", "0064", "0082"]
 ---
 
