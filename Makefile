@@ -13,7 +13,9 @@ BINS        := sagiri sagiri-cli sagiri-session
 # without the Makefile's help. An environment variable named TARGET is ignored: the release
 # workflow sets one for the archive name and builds natively. The triple in use is kept in
 # TRIPLE, so that TARGET itself is never assigned here and the recipes see it as it came.
-ifeq ($(origin TARGET),command line)
+# An empty `TARGET=` on the command line counts as not set, like an empty
+# CARGO_BUILD_TARGET, because cargo still follows CARGO_BUILD_TARGET then.
+ifneq ($(and $(filter command line,$(origin TARGET)),$(TARGET)),)
 TRIPLE        := $(TARGET)
 TARGET_SOURCE := command line
 else ifneq ($(CARGO_BUILD_TARGET),)
