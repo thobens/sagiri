@@ -116,20 +116,31 @@ Rust target (`rustup target add <triple>`) nor a linker for it; one is named for
 with `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc`. The archives of
 a release are built natively on one runner per platform and do not use `TARGET`.
 
-On Arch Linux and its derivatives, `make pkg` builds a package from the local checkout with
-`makepkg` (`packaging/arch/PKGBUILD`). It runs the tests and leaves the package in
-`packaging/arch`. `pacman` then installs and removes it like any other package:
+`make install` does not enable the systemd user unit.
+
+### Arch Linux
+
+On Arch Linux and its derivatives, `make pkg` downloads the Linux archive of the release
+that `packaging/arch/PKGBUILD` names, checks it against the checksum pinned there and
+packages its files with `makepkg`. It needs network access and no Rust toolchain; nothing
+is built. The package `sagiri-bin` is left in `packaging/arch`. `pacman` then installs and
+removes it like any other package:
 
 ```
 make pkg
-sudo pacman -U packaging/arch/sagiri-*.pkg.tar.zst
-sudo pacman -R sagiri
+sudo pacman -U packaging/arch/sagiri-bin-*.pkg.tar.zst
+sudo pacman -R sagiri-bin
 ```
 
-The package installs `sagiri`, `sagiri-cli` and `sagiri-session` to `/usr/bin` and the
-systemd user unit to `/usr/lib/systemd/user/sagiri-session.service`. Neither `make install`
-nor the package enables the unit. The optional dependency `libnotify` provides the desktop
-notifications of session mode.
+The package installs `sagiri`, `sagiri-cli` and `sagiri-session` to `/usr/bin`, the systemd
+user unit to `/usr/lib/systemd/user/sagiri-session.service` (with
+`ExecStart=/usr/bin/sagiri-session run`) and the license files to
+`/usr/share/licenses/sagiri-bin`. It does not enable the unit. The optional dependency
+`libnotify` provides the desktop notifications of session mode.
+
+The package holds a published release, the same binaries as its archive, not the checkout.
+An unreleased state is installed with `make release` and `make install` as in
+[From source](#from-source).
 
 To start session mode at login with systemd, see
 [Starting with systemd](#starting-with-systemd). Without systemd, add the two lines from
@@ -841,8 +852,7 @@ build provenance of each archive and publishes the release with the archives and
 `SHA256SUMS`. A manual run (`workflow_dispatch`) is a dry run: it builds the same archives
 as workflow artifacts and publishes nothing.
 
-1. Set the version in the workspace `Cargo.toml` and `pkgver` in `packaging/arch/PKGBUILD`,
-   with `pkgrel=1`.
+1. Set the version in the workspace `Cargo.toml`.
 2. Run `cargo build` once, so that `Cargo.lock` follows.
 3. Merge to `master`.
 4. Create the tag `v<version>` on that commit and push the tag:
@@ -851,6 +861,14 @@ as workflow artifacts and publishes nothing.
    git tag v<version>
    git push origin v<version>
    ```
+
+5. After the release is published: download the two Linux archives and check them with
+   `gh attestation verify` as [From a release](#from-a-release) describes. Then set
+   `pkgver=<version>`, `pkgrel=1` and the two checksums (`sha256sums_x86_64`,
+   `sha256sums_aarch64`) from `SHA256SUMS` of the release in `packaging/arch/PKGBUILD`, run
+   `make pkg`, and commit the PKGBUILD to `master`.
+
+Between a release and that commit the PKGBUILD names the release before it.
 
 The workflow fails unless the tag is `v` followed by the workspace version and the tagged
 commit is on `master` (`scripts/release-tag-check.sh <tag>`). `scripts/package.sh <target>`

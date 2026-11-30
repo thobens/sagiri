@@ -1,7 +1,7 @@
 ---
 id: "0082"
 title: PKGBUILD that packages the archive of a GitHub release
-status: todo
+status: done
 depends_on: ["0029", "0035", "0064", "0081"]
 ---
 

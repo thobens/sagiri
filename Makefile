@@ -103,8 +103,10 @@ ifeq ($(UNIT_OS),Linux)
 	rm -f '$(UNIT_FILE)'
 endif
 
-# PKGEXT and PKGDEST are fixed so that the package name and location do not depend on the
-# local makepkg.conf.
+# Packages the published release that packaging/arch/PKGBUILD names: makepkg downloads its
+# Linux archive, checks the pinned checksum and packages the files. Nothing is built from
+# the checkout. PKGEXT and PKGDEST are fixed so that the package name and location do not
+# depend on the local makepkg.conf.
 pkg:
 	cd packaging/arch && PKGDEST="$$PWD" PKGEXT=.pkg.tar.zst makepkg -f
 
@@ -128,7 +130,9 @@ help:
 	@echo '  install         copy the release binaries to $$(DESTDIR)$$(PREFIX)/bin (does not build);'
 	@echo '                  for Linux also the systemd user unit to $$(DESTDIR)$$(USERUNITDIR)'
 	@echo '  uninstall       remove them and the unit from there'
-	@echo '  pkg             build an Arch Linux package in packaging/arch (makepkg -f)'
+	@echo '  pkg             Arch Linux package in packaging/arch of the published release'
+	@echo '                  named in the PKGBUILD: downloads it (makepkg -f), builds nothing'
+	@echo '                  from the checkout'
 	@echo '  check           run scripts/check.sh'
 	@echo '  audit           run scripts/audit.sh (cargo auditable build, cargo audit bin)'
 	@echo '  clean           cargo clean'

@@ -1,55 +1,101 @@
-# Builds Sagiri from the local checkout that contains this file. Nothing is downloaded
-# except the crates listed in Cargo.lock. Run `make pkg` in the repository root, or
-# `makepkg -f` in this directory.
+# Packages the Linux archive of the published release v$pkgver of thobens/sagiri. makepkg
+# downloads sagiri-$pkgver-<arch>-unknown-linux-gnu.tar.gz from the release, refuses it
+# unless its SHA-256 equals the pinned value below, and packages its files unchanged.
+# Nothing is compiled and the checkout is not read. Run `make pkg` in the repository root,
+# or `makepkg -f` in this directory.
+#
+# Updating to a new release, after it is published: check the two Linux archives with
+# `gh attestation verify` (README.md, "From a release"), set pkgver to the new version and
+# pkgrel=1, and copy the lines of the two archives from the file SHA256SUMS of the release
+# into sha256sums_x86_64 and sha256sums_aarch64. Never use SKIP.
 
-pkgname=sagiri
+pkgname=sagiri-bin
 pkgver=0.1.2
-pkgrel=2
+pkgrel=1
 pkgdesc='Obfuscates pasted text by replacing sensitive values with consistent, realistic-looking fake ones'
 arch=('x86_64' 'aarch64')
 url='https://github.com/thobens/sagiri'
 license=('MIT OR Apache-2.0')
 depends=('libgcc' 'glibc')
-makedepends=('cargo' 'make')
 optdepends=('libnotify: desktop notifications for session mode')
-source=()
+provides=('sagiri')
+conflicts=('sagiri')
+# The packaged binaries are the bytes of the archive: not stripped, no debug package.
+options=('!strip' '!debug')
 
-_repo="$(realpath "$startdir/../..")"
+source_x86_64=("https://github.com/thobens/sagiri/releases/download/v$pkgver/sagiri-$pkgver-x86_64-unknown-linux-gnu.tar.gz")
+source_aarch64=("https://github.com/thobens/sagiri/releases/download/v$pkgver/sagiri-$pkgver-aarch64-unknown-linux-gnu.tar.gz")
+sha256sums_x86_64=('367c16afa814249ded73086bdb4e95d32e4b27ec05ea8518d6f89cd61cc93d4b')
+sha256sums_aarch64=('29345736baecf38b482c45415bc3854ff9c5fe099ae5f65d9e6f52b2a47e0555')
 
-# Prints the `version` of the `[workspace.package]` table in the given Cargo.toml.
-_workspace_version() {
-  awk '
-    /^[[:space:]]*\[/ { in_table = ($0 ~ /^[[:space:]]*\[workspace\.package\][[:space:]]*$/) }
-    in_table && /^[[:space:]]*version[[:space:]]*=/ {
-      sub(/^[^=]*=[[:space:]]*"/, ""); sub(/".*$/, ""); print; exit
-    }
-  ' "$1"
-}
-
-prepare() {
-  local version
-  version="$(_workspace_version "$_repo/Cargo.toml")"
-  if [[ "$version" != "$pkgver" ]]; then
-    printf 'pkgver %s in %s does not match version "%s" in %s\n' \
-      "$pkgver" "$startdir/PKGBUILD" "$version" "$_repo/Cargo.toml" >&2
-    return 1
-  fi
-
-  cd "$_repo"
-  cargo fetch --locked --target "$(rustc --print host-tuple)"
-}
-
-build() {
-  make -C "$_repo" release CARGO_FLAGS=--frozen
+# The directory the archive unpacks to.
+_archive_dir() {
+  printf '%s\n' "$srcdir/sagiri-$pkgver-$CARCH-unknown-linux-gnu"
 }
 
 check() {
-  cd "$_repo"
-  cargo test --frozen --workspace
+  local dir version
+  dir="$(_archive_dir)"
+  version="$("$dir/bin/sagiri" --version)"
+  if [[ "$version" != "sagiri $pkgver" ]]; then
+    printf '%s/bin/sagiri --version does not print "sagiri %s"\n' "$dir" "$pkgver" >&2
+    return 1
+  fi
 }
 
+# The archive is a tree relative to /usr/local (scripts/package.sh stages it with
+# PREFIX=/usr/local), so bin/ and lib/ go under /usr. A directory etc/ is relative to /.
 package() {
-  make -C "$_repo" install DESTDIR="$pkgdir" PREFIX=/usr
-  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname/" \
-    "$_repo/LICENSE-MIT" "$_repo/LICENSE-APACHE"
+  local dir path mode unit
+  dir="$(_archive_dir)"
+  cd "$dir" || return 1
+
+  # Every part of the archive is either packaged or known to be left out (README.md), so
+  # that a new part is never dropped without notice.
+  while IFS= read -r -d '' path; do
+    case "$path" in
+      bin/sagiri | bin/sagiri-cli | bin/sagiri-session | \
+        lib/systemd/user/sagiri-session.service | \
+        LICENSE-MIT | LICENSE-APACHE | README.md | etc/*)
+        if [[ -L "$path" || ! -f "$path" ]]; then
+          printf 'archive entry %s is not a regular file\n' "$path" >&2
+          return 1
+        fi
+        ;;
+      *)
+        printf 'archive holds a file this PKGBUILD does not package: %s\n' "$path" >&2
+        return 1
+        ;;
+    esac
+  done < <(find . -mindepth 1 ! -type d -printf '%P\0')
+
+  install -Dm755 -t "$pkgdir/usr/bin/" bin/sagiri bin/sagiri-cli bin/sagiri-session
+
+  unit="$pkgdir/usr/lib/systemd/user/sagiri-session.service"
+  install -d "$pkgdir/usr/lib/systemd/user"
+  sed '/^ExecStart=/s|=/usr/local/bin/|=/usr/bin/|' \
+    lib/systemd/user/sagiri-session.service > "$unit"
+  chmod 644 "$unit"
+  if ! grep -qx 'ExecStart=/usr/bin/sagiri-session run' "$unit"; then
+    printf '%s has no line ExecStart=/usr/bin/sagiri-session run\n' "$unit" >&2
+    return 1
+  fi
+  if grep -q '/usr/local' "$unit"; then
+    printf '%s still holds /usr/local\n' "$unit" >&2
+    return 1
+  fi
+
+  # etc/ with the modes of the archive; find lists each directory before its contents.
+  if [[ -d etc ]]; then
+    while IFS= read -r -d '' path; do
+      mode="$(stat -c %a "$path")"
+      if [[ -d "$path" ]]; then
+        install -d -m "$mode" "$pkgdir/$path"
+      else
+        install -m "$mode" "$path" "$pkgdir/$path"
+      fi
+    done < <(find etc -print0)
+  fi
+
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname/" LICENSE-MIT LICENSE-APACHE
 }
