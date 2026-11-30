@@ -142,7 +142,9 @@ The package holds a published release, the same binaries as its archive, not the
 An unreleased state is installed with `make release` and `make install` as in
 [From source](#from-source).
 
-To start session mode at login with systemd, see
+### Starting at login
+
+Whatever the install method, to start session mode at login with systemd, see
 [Starting with systemd](#starting-with-systemd). Without systemd, add the two lines from
 [Session mode](#session-mode) to the i3 config:
 
