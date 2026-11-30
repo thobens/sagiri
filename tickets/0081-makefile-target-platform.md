@@ -1,7 +1,7 @@
 ---
 id: "0081"
 title: Build and install all binaries for a given platform with the Makefile
-status: todo
+status: done
 depends_on: ["0027", "0033"]
 ---
 

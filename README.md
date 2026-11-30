@@ -20,6 +20,7 @@ The `Makefile` (GNU Make) wraps the release build and the installation:
 ```
 make                              # release build of sagiri, sagiri-cli and sagiri-session
 make sagiri-cli                   # release build of one binary
+make TARGET=<triple>              # release build for another platform, see From source
 make install PREFIX=~/.local USERUNITDIR=~/.local/share/systemd/user
                                   # copy the release binaries to ~/.local/bin (and the
                                   # systemd user unit on Linux, see Installing)
@@ -99,6 +100,21 @@ On Linux, `make install` also installs the systemd user unit `sagiri-session.ser
 [Starting with systemd](#starting-with-systemd). An install into the home directory needs
 `USERUNITDIR=~/.local/share/systemd/user`, as in the example above, because
 `~/.local/lib/systemd/user` is not on the search path of the user manager.
+
+To build for another platform, name its Rust target triple in `TARGET`:
+
+```
+make release TARGET=aarch64-unknown-linux-gnu
+make install TARGET=aarch64-unknown-linux-gnu DESTDIR=/tmp/stage PREFIX=/usr
+```
+
+The binaries are then in `target/<triple>/release` (or `$CARGO_TARGET_DIR/<triple>/release`).
+Without `TARGET` on the command line the `Makefile` follows `CARGO_BUILD_TARGET`; an
+environment variable `TARGET` is ignored. `make install` installs the systemd user unit if
+the triple names Linux, whatever machine it runs on. The `Makefile` does not install the
+Rust target (`rustup target add <triple>`) nor a linker for it; one is named for example
+with `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc`. The archives of
+a release are built natively on one runner per platform and do not use `TARGET`.
 
 On Arch Linux and its derivatives, `make pkg` builds a package from the local checkout with
 `makepkg` (`packaging/arch/PKGBUILD`). It runs the tests and leaves the package in

@@ -6,7 +6,7 @@ Obfuscates pasted text with consistent, key-derived fake values. Rust workspace,
 
 - Build: `cargo build`
 - Run: `cargo run -p sagiri --bin sagiri -- <args>` (or `--bin sagiri-cli`)
-- Release build and install: `make release`, `make install PREFIX=~/.local` (install does not build)
+- Release build and install: `make release`, `make install PREFIX=~/.local` (install does not build); add `TARGET=<triple>` to both for another platform
 - Quality gate: `scripts/check.sh` (fmt, dependency invariants via `scripts/check-deps.sh`, clippy with `-D warnings`, tests)
 - Single test: `cargo test -p <crate> <test_name>`
 - Vulnerability check: `scripts/audit.sh` (`cargo auditable` release build, `cargo audit bin`; needs network, not in `check.sh`)

@@ -8,11 +8,31 @@ DESTDIR     ?=
 USERUNITDIR ?= $(PREFIX)/lib/systemd/user
 BINS        := sagiri sagiri-cli sagiri-session
 
-ifneq ($(CARGO_TARGET_DIR),)
-RELEASE_DIR := $(CARGO_TARGET_DIR)/release
+# TARGET is a Rust target triple; empty means the host. It is taken from the command line
+# (`make release TARGET=<triple>`), otherwise from CARGO_BUILD_TARGET, which cargo follows
+# without the Makefile's help. An environment variable named TARGET is ignored: the release
+# workflow sets one for the archive name and builds natively.
+ifeq ($(origin TARGET),command line)
+TARGET_SOURCE := command line
+else ifneq ($(CARGO_BUILD_TARGET),)
+TARGET        := $(CARGO_BUILD_TARGET)
+TARGET_SOURCE := CARGO_BUILD_TARGET
 else
-RELEASE_DIR := target/release
+TARGET        :=
+TARGET_SOURCE := not set, the host
 endif
+
+# With a leading space, so that the commands without TARGET stay as they were.
+empty       :=
+space       := $(empty) $(empty)
+TARGET_FLAG := $(if $(TARGET),$(space)--target $(TARGET))
+
+ifneq ($(CARGO_TARGET_DIR),)
+OUT_DIR := $(CARGO_TARGET_DIR)
+else
+OUT_DIR := target
+endif
+RELEASE_DIR := $(OUT_DIR)/$(if $(TARGET),$(TARGET)/)release
 
 # A leading `~` in PREFIX is expanded here, because shells such as zsh pass
 # `PREFIX=~/.local` through unexpanded and a non-empty DESTDIR would hide it from the
@@ -20,10 +40,16 @@ endif
 PREFIX_DIR := $(patsubst ~/%,$(HOME)/%,$(patsubst ~,$(HOME),$(PREFIX)))
 BINDIR     := $(DESTDIR)$(PREFIX_DIR)/bin
 
-# The systemd user unit is installed on Linux only. Its ExecStart= names the binary at run
-# time, so @BINDIR@ is replaced by the path without DESTDIR. The replacement is escaped for
-# the sed expression of `install` (backslash, `&` and the delimiter `|`).
-UNAME_S         := $(shell uname -s)
+# The systemd user unit is installed for Linux binaries only: with a TARGET if the
+# operating system part of the triple (arch-vendor-os[-env]) is `linux`, without one if
+# `uname -s` says Linux. Its ExecStart= names the binary at run time, so @BINDIR@ is
+# replaced by the path without DESTDIR. The replacement is escaped for the sed expression
+# of `install` (backslash, `&` and the delimiter `|`).
+ifneq ($(TARGET),)
+UNIT_OS         := $(if $(filter linux,$(word 3,$(subst -, ,$(TARGET)))),Linux)
+else
+UNIT_OS         := $(shell uname -s)
+endif
 USERUNITDIR_DIR := $(patsubst ~/%,$(HOME)/%,$(patsubst ~,$(HOME),$(USERUNITDIR)))
 UNIT_SRC        := packaging/systemd/sagiri-session.service.in
 UNIT_FILE       := $(DESTDIR)$(USERUNITDIR_DIR)/sagiri-session.service
@@ -36,13 +62,13 @@ UNIT_BINDIR     := $(subst |,\|,$(subst &,\&,$(subst \,\\,$(PREFIX_DIR)/bin)))
 all: release
 
 build:
-	$(CARGO) build $(CARGO_FLAGS) --workspace
+	$(CARGO) build $(CARGO_FLAGS)$(TARGET_FLAG) --workspace
 
 release:
-	$(CARGO) build $(CARGO_FLAGS) --release -p sagiri $(addprefix --bin ,$(BINS))
+	$(CARGO) build $(CARGO_FLAGS) --release$(TARGET_FLAG) -p sagiri $(addprefix --bin ,$(BINS))
 
 $(BINS):
-	$(CARGO) build $(CARGO_FLAGS) --release -p sagiri --bin $@
+	$(CARGO) build $(CARGO_FLAGS) --release$(TARGET_FLAG) -p sagiri --bin $@
 
 # Never builds: `sudo make install` must not leave root-owned files in the target directory.
 # The directory is created with `install -d`: `install -D` creates it with GNU coreutils
@@ -50,13 +76,13 @@ $(BINS):
 install:
 	@for bin in $(BINS); do \
 		if [ ! -x '$(RELEASE_DIR)'/"$$bin" ]; then \
-			echo "missing $(RELEASE_DIR)/$$bin: run 'make release' first" >&2; \
+			echo "missing $(RELEASE_DIR)/$$bin: run 'make release$(if $(TARGET), TARGET=$(TARGET))' first" >&2; \
 			exit 1; \
 		fi; \
 	done
 	install -d '$(BINDIR)'
 	$(foreach b,$(BINS),install -m 755 '$(RELEASE_DIR)/$(b)' '$(BINDIR)/$(b)' &&) true
-ifeq ($(UNAME_S),Linux)
+ifeq ($(UNIT_OS),Linux)
 	install -d '$(DESTDIR)$(USERUNITDIR_DIR)'
 	sed 's|@BINDIR@|$(UNIT_BINDIR)|g' '$(UNIT_SRC)' > '$(UNIT_FILE).tmp' || \
 		{ rm -f '$(UNIT_FILE).tmp'; exit 1; }
@@ -66,7 +92,7 @@ endif
 
 uninstall:
 	rm -f $(foreach b,$(BINS),'$(BINDIR)/$(b)')
-ifeq ($(UNAME_S),Linux)
+ifeq ($(UNIT_OS),Linux)
 	rm -f '$(UNIT_FILE)'
 endif
 
@@ -93,7 +119,7 @@ help:
 	@echo '  sagiri-cli      release build of that binary only'
 	@echo '  sagiri-session  release build of that binary only'
 	@echo '  install         copy the release binaries to $$(DESTDIR)$$(PREFIX)/bin (does not build);'
-	@echo '                  on Linux also the systemd user unit to $$(DESTDIR)$$(USERUNITDIR)'
+	@echo '                  for Linux also the systemd user unit to $$(DESTDIR)$$(USERUNITDIR)'
 	@echo '  uninstall       remove them and the unit from there'
 	@echo '  pkg             build an Arch Linux package in packaging/arch (makepkg -f)'
 	@echo '  check           run scripts/check.sh'
@@ -110,6 +136,11 @@ help:
 	@echo '  USERUNITDIR  = $(USERUNITDIR)'
 	@echo '                 same ~ expansion as PREFIX; for an install into the home'
 	@echo '                 directory use ~/.local/share/systemd/user'
+	@echo '  TARGET       = $(TARGET)'
+	@echo '                 Rust target triple, from: $(TARGET_SOURCE). Set on the command'
+	@echo '                 line, else taken from CARGO_BUILD_TARGET, else empty for the'
+	@echo '                 host. An environment variable TARGET is ignored'
 	@echo '  BINS         = $(BINS)'
-	@echo '  binaries in  $(RELEASE_DIR) (CARGO_TARGET_DIR/release if set)'
+	@echo '  binaries in  $(RELEASE_DIR)'
+	@echo '               (CARGO_TARGET_DIR or target, then TARGET if set, then release)'
 	@echo 'Paths must not contain a single quote.'
