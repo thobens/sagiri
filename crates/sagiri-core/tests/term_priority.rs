@@ -354,6 +354,13 @@ fn merged_term_is_allowed_only_through_its_parts() {
             }
         }
     }
+    // A term wholly inside the terms that extend the merged term does not count: with
+    // those allowed it stays, as a term inside an allowed term does.
+    let entries = ["alpha beta".to_string(), "beta gamma".to_string()];
+    let e = engine_with(Scheme::V2, &["alpha beta", "beta gamma", "beta"])
+        .with_allowlist(Allowlist::new(&entries).unwrap());
+    assert_eq!(e.obfuscate("x alpha beta gamma y"), "x alpha beta gamma y");
+    assert_ne!(e.obfuscate("x beta y"), "x beta y");
     // A term on its own is still kept by its entry.
     let e = engine_with(Scheme::V2, &["alpha beta", "beta gamma"])
         .with_allowlist(Allowlist::new(&["alpha beta".to_string()]).unwrap());
