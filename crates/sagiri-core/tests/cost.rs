@@ -217,3 +217,61 @@ fn terms_crossing_values_finish_under_v2() {
         }
     }
 }
+
+/// Terms that overlap themselves at every word, so that each occurrence overlaps the next,
+/// and terms of which every match is skipped or starts inside a skipped one (ticket 0080).
+///
+/// The search of `sagiri/v2` finds every occurrence in time linear in the length of the
+/// text, also for a term of the most characters allowed. The engine then checks each range
+/// it gets for line breaks, which costs the length of the range: with occurrences that
+/// overlap, the whole is O(n * m) for a text of n bytes and a term of m bytes (at most 1000
+/// characters). The engine cases use a term of 99 characters; the term of 999 characters
+/// is measured on the search alone.
+#[test]
+fn terms_overlapping_themselves_finish_under_v2() {
+    let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);
+    let long_words = "a ".repeat(50);
+    let longest_words = "a ".repeat(500);
+    let long_letters = "b".repeat(1000);
+    // Each case with the term, the text and whether its first and last occurrences are
+    // replaced. A piece of the text is no check here: the replacement of a merged term this
+    // long holds any short piece somewhere by chance.
+    let cases = [
+        ("short words", "ab ab", build("", "ab ", ""), true),
+        ("long words", long_words.trim(), build("", "a ", ""), true),
+        ("skipped matches", &long_letters, build("", "b", ""), false),
+        ("skipped words", "a a", build("b", "a ", ""), true),
+    ];
+    for (name, term, text, replaced) in cases {
+        let mut rules: Vec<Box<dyn Rule>> =
+            vec![Box::new(TermRule::new(&[term.to_string()]).unwrap())];
+        rules.extend(default_rules());
+        let e = Engine::new(Pseudonymizer::new(&key), rules);
+        let t = Instant::now();
+        let out = e.obfuscate(&text);
+        let took = t.elapsed();
+        assert!(took < LIMIT, "{name}: {took:?}");
+        assert_eq!(out.len(), text.len(), "{name}");
+        if replaced {
+            let n = text.len();
+            assert_ne!(out[..12], text[..12], "{name}");
+            assert_ne!(out[n - 12..], text[n - 12..], "{name}");
+        }
+    }
+    for (name, term, text) in [
+        ("longest words", longest_words.trim(), build("", "a ", "")),
+        ("longest letters", &long_letters, build("", "b", "")),
+    ] {
+        let rule = TermRule::new(&[term.to_string()]).unwrap();
+        let t = Instant::now();
+        let found = rule.detect_for(&text, Scheme::V2);
+        let took = t.elapsed();
+        assert!(took < LIMIT, "{name}: {took:?}");
+        if name == "longest words" {
+            // Every second byte starts an occurrence, up to the last one.
+            assert_eq!(found.len(), (text.len() - term.len()) / 2 + 1, "{name}");
+        } else {
+            assert!(found.is_empty(), "{name}");
+        }
+    }
+}

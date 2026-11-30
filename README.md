@@ -384,7 +384,10 @@ before, or no longer.
 - **Terms that overlap each other, with a key under `sagiri/v1`.** Where two terms
   overlap, the one that starts first wins, and the other is not replaced as a term. With
   the terms `build.acme-corp.com` and `acme-corp.com Falcon`, `build.acme-corp.com Falcon`
-  keeps `Falcon`. A key under `sagiri/v2` replaces overlapping terms as one term that spans
+  keeps `Falcon`. A term that overlaps itself is found only once there: with the term
+  `ab ab`, `ab ab ab` keeps the last `ab`. A match that is not a whole word also hides an
+  occurrence that starts inside it: with the term `a a`, `ba a a` stays. A key under
+  `sagiri/v2` finds every occurrence and replaces overlapping terms as one term that spans
   them all: `build.acme-corp.com Falcon` gets the replacement it would get as a term of
   its own, not one derived from that of `build.acme-corp.com` alone.
   `sagiri --upgrade-scheme` moves the key.

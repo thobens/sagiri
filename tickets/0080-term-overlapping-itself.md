@@ -1,7 +1,7 @@
 ---
 id: "0080"
 title: Find every occurrence of a term, also where it overlaps itself
-status: todo
+status: done
 depends_on: ["0079"]
 ---
 

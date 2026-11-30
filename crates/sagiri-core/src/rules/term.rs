@@ -3,8 +3,10 @@
 use std::ops::Range;
 
 use regex::{Regex, RegexBuilder};
+use regex_syntax::hir::{Class, HirKind, Literal};
 
 use crate::config::ConfigError;
+use crate::key::Scheme;
 use crate::rule::{Context, Kind, Rule};
 
 /// The most characters a term may have after trimming.
@@ -28,8 +30,150 @@ pub(crate) fn validate_terms(terms: &[String]) -> Result<(), ConfigError> {
 }
 
 /// Replaces the user's terms.
+///
+/// [`Rule::detect`] is the detection of `sagiri/v1`: one search per term that never
+/// returns two overlapping occurrences of the same term, and that does not try again
+/// inside a match it then skips because it is not a whole word. For a key under
+/// `sagiri/v2` ([`Rule::detect_for`]) every whole-word occurrence is reported, also one
+/// that overlaps another occurrence of the same term; the engine then replaces their union
+/// as one term. Either way detection takes time linear in the length of the text.
+///
+/// ```
+/// use sagiri_core::key::Scheme;
+/// use sagiri_core::rule::Rule;
+/// use sagiri_core::rules::term::TermRule;
+///
+/// let rule = TermRule::new(&["ab ab".to_string()])?;
+/// assert_eq!(rule.detect("ab ab ab"), vec![0..5]);
+/// assert_eq!(rule.detect_for("ab ab ab", Scheme::V2), vec![0..5, 3..8]);
+///
+/// // `a a` at the start follows `b`; under `sagiri/v2` the search tries again inside it.
+/// let rule = TermRule::new(&["a a".to_string()])?;
+/// assert!(rule.detect("ba a a").is_empty());
+/// assert_eq!(rule.detect_for("ba a a", Scheme::V2), vec![3..6]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub struct TermRule {
-    patterns: Vec<Regex>,
+    terms: Vec<Term>,
+}
+
+/// One configured term.
+struct Term {
+    /// The search of `sagiri/v1`.
+    regex: Regex,
+    /// The search of `sagiri/v2`, for every occurrence.
+    needle: Needle,
+}
+
+/// A term as the sequence of the sets of characters that each of its characters matches,
+/// searched with the Knuth-Morris-Pratt algorithm, so that every occurrence, overlapping
+/// or not, is found in time linear in the length of the text.
+///
+/// The sets come from the same parser the `regex` crate uses, with the same case folding,
+/// so a term matches at a position exactly where its regex would. Simple case folding
+/// splits the characters into classes: two sets of the term are equal or disjoint, so a
+/// character of the text matches at most one of them and the algorithm, which compares
+/// the term with itself, stays correct.
+struct Needle {
+    /// The distinct sets, each as sorted, non-overlapping inclusive ranges.
+    sets: Vec<Vec<(char, char)>>,
+    /// For each character of the term, the index of its set in `sets`.
+    chars: Vec<usize>,
+    /// `fail[i]`: the length of the longest proper prefix of `chars[..=i]` that is also
+    /// a suffix of it.
+    fail: Vec<usize>,
+}
+
+impl Needle {
+    /// The needle of the trimmed term `term`, or `None` if its pattern is not a sequence
+    /// of literal characters and character classes.
+    fn new(term: &str) -> Option<Needle> {
+        let hir = regex_syntax::ParserBuilder::new()
+            .case_insensitive(true)
+            .build()
+            .parse(&regex::escape(term))
+            .ok()?;
+        let parts = match hir.kind() {
+            HirKind::Concat(parts) => parts.as_slice(),
+            _ => std::slice::from_ref(&hir),
+        };
+        let mut sets: Vec<Vec<(char, char)>> = Vec::new();
+        let mut chars = Vec::new();
+        let mut add = |set: Vec<(char, char)>| {
+            let i = sets.iter().position(|s| *s == set).unwrap_or_else(|| {
+                sets.push(set);
+                sets.len() - 1
+            });
+            chars.push(i);
+        };
+        for part in parts {
+            match part.kind() {
+                HirKind::Literal(Literal(bytes)) => {
+                    for c in std::str::from_utf8(bytes).ok()?.chars() {
+                        add(vec![(c, c)]);
+                    }
+                }
+                HirKind::Class(Class::Unicode(class)) => {
+                    add(class
+                        .ranges()
+                        .iter()
+                        .map(|r| (r.start(), r.end()))
+                        .collect());
+                }
+                _ => return None,
+            }
+        }
+        if chars.is_empty() {
+            return None;
+        }
+        let mut fail = vec![0; chars.len()];
+        let mut k = 0;
+        for i in 1..chars.len() {
+            while k > 0 && chars[i] != chars[k] {
+                k = fail[k - 1];
+            }
+            if chars[i] == chars[k] {
+                k += 1;
+            }
+            fail[i] = k;
+        }
+        Some(Needle { sets, chars, fail })
+    }
+
+    /// True if `c` matches the character at `i` of the term.
+    fn matches(&self, c: char, i: usize) -> bool {
+        let set = &self.sets[self.chars[i]];
+        let p = set.partition_point(|&(_, end)| end < c);
+        set.get(p).is_some_and(|&(start, _)| start <= c)
+    }
+
+    /// Calls `found` with the byte range of every occurrence in `text`, by start.
+    fn each(&self, text: &str, mut found: impl FnMut(Range<usize>)) {
+        let m = self.chars.len();
+        // The byte offsets of the last `m` characters, by character index modulo `m`.
+        let mut starts = vec![0; m];
+        let mut k = 0;
+        for (i, (at, c)) in text.char_indices().enumerate() {
+            starts[i % m] = at;
+            while k > 0 && !self.matches(c, k) {
+                k = self.fail[k - 1];
+            }
+            if self.matches(c, k) {
+                k += 1;
+            }
+            if k == m {
+                found(starts[(i + 1 - m) % m]..at + c.len_utf8());
+                k = self.fail[m - 1];
+            }
+        }
+    }
+}
+
+/// True if `range` of `text` has no letter or digit directly before or after it.
+fn whole_word(text: &str, range: &Range<usize>) -> bool {
+    let before = text[..range.start].chars().next_back();
+    let after = text[range.end..].chars().next();
+    !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
 }
 
 impl TermRule {
@@ -67,19 +211,25 @@ impl TermRule {
     /// ```
     pub fn new(terms: &[String]) -> Result<Self, ConfigError> {
         validate_terms(terms)?;
-        let patterns = terms
+        let terms = terms
             .iter()
             .enumerate()
             .map(|(i, t)| {
-                RegexBuilder::new(&regex::escape(t.trim()))
+                let t = t.trim();
+                let regex = RegexBuilder::new(&regex::escape(t))
                     .case_insensitive(true)
                     .build()
-                    .map_err(|_| {
-                        ConfigError::invalid(format!("terms[{i}]"), "term cannot be compiled")
-                    })
+                    .ok();
+                match (regex, Needle::new(t)) {
+                    (Some(regex), Some(needle)) => Ok(Term { regex, needle }),
+                    _ => Err(ConfigError::invalid(
+                        format!("terms[{i}]"),
+                        "term cannot be compiled",
+                    )),
+                }
             })
             .collect::<Result<_, _>>()?;
-        Ok(TermRule { patterns })
+        Ok(TermRule { terms })
     }
 }
 
@@ -90,17 +240,28 @@ impl Rule for TermRule {
 
     fn detect(&self, text: &str) -> Vec<Range<usize>> {
         let mut out = Vec::new();
-        for re in &self.patterns {
-            for m in re.find_iter(text) {
-                let before = text[..m.start()].chars().next_back();
-                let after = text[m.end()..].chars().next();
-                if before.is_some_and(char::is_alphanumeric)
-                    || after.is_some_and(char::is_alphanumeric)
-                {
-                    continue;
+        for term in &self.terms {
+            out.extend(
+                term.regex
+                    .find_iter(text)
+                    .map(|m| m.range())
+                    .filter(|r| whole_word(text, r)),
+            );
+        }
+        out
+    }
+
+    fn detect_for(&self, text: &str, scheme: Scheme) -> Vec<Range<usize>> {
+        if scheme == Scheme::V1 {
+            return self.detect(text);
+        }
+        let mut out = Vec::new();
+        for term in &self.terms {
+            term.needle.each(text, |r| {
+                if whole_word(text, &r) {
+                    out.push(r);
                 }
-                out.push(m.range());
-            }
+            });
         }
         out
     }
@@ -204,6 +365,41 @@ mod tests {
     fn overlong_term_is_measured_after_trimming() {
         let term = format!("  {}  ", "a".repeat(1000));
         assert!(TermRule::new(&[term]).is_ok());
+    }
+
+    /// The search of `sagiri/v2` needs the sets that case folding gives to be equal or
+    /// disjoint: every character's set is the set of each of its members.
+    #[test]
+    fn case_folding_splits_the_characters_into_classes() {
+        use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
+        let fold = |c: char| {
+            let mut class = ClassUnicode::new([ClassUnicodeRange::new(c, c)]);
+            class.case_fold_simple();
+            class
+        };
+        for c in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
+            let class = fold(c);
+            if class.ranges() == [ClassUnicodeRange::new(c, c)] {
+                continue;
+            }
+            for d in class.iter().flat_map(|r| r.start()..=r.end()) {
+                assert_eq!(fold(d), class, "{:x} and {:x}", c as u32, d as u32);
+            }
+        }
+    }
+
+    #[test]
+    fn needle_follows_case_folding() {
+        // The Kelvin sign folds to `k`, the long s to `s`: three bytes and two bytes.
+        let rule = TermRule::new(&["kiss kiss".to_string()]).unwrap();
+        let text = "\u{212a}is\u{17f} KISS kiss";
+        let first = 0.."\u{212a}is\u{17f} KISS".len();
+        let second = "\u{212a}is\u{17f} ".len()..text.len();
+        assert_eq!(
+            rule.detect_for(text, Scheme::V2),
+            vec![first.clone(), second]
+        );
+        assert_eq!(rule.detect(text), vec![first]);
     }
 
     #[test]
