@@ -107,6 +107,9 @@ Read this file before starting any ticket. It holds everything the tickets share
 | [0078](0078-wildcard-suffix-under-ambiguous-tld.md) | Detect a bare name below a wildcard suffix under an ambiguous top-level domain | 0076 |
 | [0079](0079-overlapping-terms.md) | Replace every byte of terms that overlap each other | 0077 |
 | [0080](0080-term-overlapping-itself.md) | Find every occurrence of a term, also where it overlaps itself | 0079 |
+| [0081](0081-makefile-target-platform.md) | Build and install all binaries for a given platform with the Makefile | 0027, 0033 |
+| [0082](0082-pkgbuild-from-release.md) | PKGBUILD that packages the archive of a GitHub release | 0029, 0035, 0064, 0081 |
+| [0083](0083-unit-starts-after-reboot.md) | Start the enabled systemd unit in an X session that never reaches graphical-session.target | 0033, 0062, 0081, 0082 |
 
 Order of the MVP tickets: 0001 → 0002 → 0003 are strictly sequential. After 0003, the
 tickets 0004, 0008 and 0009 are independent of each other. After 0004, the tickets 0005 and
@@ -185,6 +188,20 @@ repository at commit `5feb6b7`
 - 0080 is a bug ticket found while running 0079. It touches `rules/term.rs` and runs after
   0079.
 - Expected trivial merge conflicts: the user-facing `README.md` and `guarantees.md`.
+
+Order of the tickets from 0081 on. They change packaging only, no Rust code, and are
+independent of the tickets 0075 to 0080:
+
+- 0081, 0082 and 0083 run one after another, in that order. All three touch the `Makefile`
+  and the "Installing" section of the user-facing `README.md`.
+- 0081 gives the `Makefile` a `TARGET` and moves the decision about the systemd unit from
+  the building machine to the platform of the binaries. 0083 installs its file under the
+  same condition.
+- 0082 replaces the PKGBUILD of 0029. Its `package()` installs a directory `etc/` of the
+  release archive, which 0083 then adds to the archive.
+- 0082 needs network access and `makepkg`. The new file of 0083 reaches the Arch package
+  with the first release after it, when `pkgver` is moved to that release.
+- 0083 has manual checks that only the owner can do: a reboot and a new login.
 
 This file already describes the state after all of these tickets (layout, pinned API, files,
 crates, workflows). A ticket from 0014 on edits the user-facing `README.md` and `CLAUDE.md`
@@ -282,12 +299,15 @@ crates/sagiri/                library `sagiri` and three binaries
 scripts/check.sh              0001  the quality gate; 0037 builds the core docs
 scripts/x11-test.sh           0026  opt-in tests against a real X server (Xvfb)
 scripts/audit.sh              0034  vulnerability check of the built binaries
-scripts/package.sh            0035  release archive for one target
-Makefile                      0027  0033 installs the unit; 0034 audit
+scripts/package.sh            0035  release archive for one target; 0083 adds etc/
+Makefile                      0027  0033 installs the unit; 0034 audit; 0081 TARGET;
+                                    0083 installs the X session fragment
 LICENSE-MIT, LICENSE-APACHE   0028
-packaging/arch/PKGBUILD       0029
+packaging/arch/PKGBUILD       0029  0082 packages the archive of a release
 packaging/systemd/sagiri-session.service.in
                               0033  user unit, rendered at install time
+packaging/xsession/90-sagiri-session.sh
+                              0083  starts the enabled unit when an X session starts
 .github/workflows/ci.yml      0013  runs scripts/check.sh
 .github/workflows/audit.yml   0034  runs scripts/audit.sh
 .github/workflows/release.yml 0035  builds, audits, packs and publishes a tag
@@ -637,8 +657,12 @@ Rules for the two crates added from ticket 0020 on:
 - OSC 52 clipboard for SSH sessions
 - File arguments (`sagiri file.log`)
 - UUIDs and cloud account identifiers
-- Release packaging beyond the PKGBUILD of ticket 0029 and the archives of ticket 0035: an
+- Release packaging beyond the PKGBUILD of ticket 0082 and the archives of ticket 0035: an
   AUR package, static (musl) builds, man pages, shell completions
+- Archives for a platform other than the building machine (`scripts/package.sh` with the
+  `TARGET` of ticket 0081, a `dist` target)
+- Starting the systemd unit where `/etc/X11/xinit/xinitrc.d` is not sourced: an XDG
+  autostart entry, a fragment for `/etc/X11/Xsession.d`
 - Session mode on Wayland
 - Starting the session process from `sagiri-session toggle` when none is running, and
   socket activation of the systemd unit
