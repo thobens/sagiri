@@ -106,6 +106,7 @@ Read this file before starting any ticket. It holds everything the tickets share
 | [0077](0077-term-priority-over-names.md) | Give configured terms priority over names that overlap them | 0075 |
 | [0078](0078-wildcard-suffix-under-ambiguous-tld.md) | Detect a bare name below a wildcard suffix under an ambiguous top-level domain | 0076 |
 | [0079](0079-overlapping-terms.md) | Replace every byte of terms that overlap each other | 0077 |
+| [0080](0080-term-overlapping-itself.md) | Find every occurrence of a term, also where it overlaps itself | 0079 |
 
 Order of the MVP tickets: 0001 → 0002 → 0003 are strictly sequential. After 0003, the
 tickets 0004, 0008 and 0009 are independent of each other. After 0004, the tickets 0005 and
@@ -181,6 +182,8 @@ repository at commit `5feb6b7`
   after 0076.
 - 0079 is a bug ticket found while running 0077. It touches `engine.rs` and runs after
   0077.
+- 0080 is a bug ticket found while running 0079. It touches `rules/term.rs` and runs after
+  0079.
 - Expected trivial merge conflicts: the user-facing `README.md` and `guarantees.md`.
 
 This file already describes the state after all of these tickets (layout, pinned API, files,
