@@ -15,7 +15,7 @@
 #   1  the tag is not v<X.Y.Z>, its version is lower than the workspace version, or the
 #      commit is not on origin/master
 #   2  wrong usage (including a <commit> or origin/master that does not exist), or the
-#      version could not be read
+#      workspace version could not be read or is not X.Y.Z
 set -euo pipefail
 
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "$1" ]; then
@@ -39,10 +39,15 @@ if ! version="$(cargo metadata --format-version 1 --no-deps --locked |
     echo "release-tag-check.sh: could not read the workspace version" >&2
     exit 2
 fi
+if ! [[ "$version" =~ ^$number\.$number\.$number$ ]]; then
+    echo "release-tag-check.sh: the workspace version $version is not X.Y.Z" >&2
+    exit 2
+fi
 
 # Prints -1, 0 or 1 as the version $1 is lower than, equal to or higher than $2. Both are
 # X.Y.Z without leading zeros, so a longer number is the higher one, and numbers of the
-# same length compare as text.
+# same length compare as text. The same function is in scripts/release-record.sh; a change
+# to one is made to both.
 compare_versions() {
     local a b x y i
     IFS=. read -r -a a <<<"$1"

@@ -60,7 +60,8 @@ fail() {
 
 # Prints -1, 0 or 1 as the version $1 is lower than, equal to or higher than $2. Both are
 # X.Y.Z without leading zeros, so a longer number is the higher one, and numbers of the
-# same length compare as text.
+# same length compare as text. The same function is in scripts/release-tag-check.sh; a
+# change to one is made to both.
 compare_versions() {
     local a b x y i
     IFS=. read -r -a a <<<"$1"

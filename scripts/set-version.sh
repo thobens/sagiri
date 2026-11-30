@@ -70,7 +70,11 @@ awk -v version="$version" '
         if (index($0, "\"" version "\"") == 0) { $0 = "version = \"" version "\"" }
     }
     { print }
-' "$backup/Cargo.toml" >Cargo.toml
+' "$backup/Cargo.toml" >"$backup/Cargo.toml.new"
+# Written only when it differs, so that a version already set leaves the file untouched.
+if ! cmp -s "$backup/Cargo.toml.new" Cargo.toml; then
+    cat "$backup/Cargo.toml.new" >Cargo.toml
+fi
 
 if ! cargo update --workspace >&2; then
     fail "cargo update --workspace failed"
