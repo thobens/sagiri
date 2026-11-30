@@ -11,28 +11,30 @@ BINS        := sagiri sagiri-cli sagiri-session
 # TARGET is a Rust target triple; empty means the host. It is taken from the command line
 # (`make release TARGET=<triple>`), otherwise from CARGO_BUILD_TARGET, which cargo follows
 # without the Makefile's help. An environment variable named TARGET is ignored: the release
-# workflow sets one for the archive name and builds natively.
+# workflow sets one for the archive name and builds natively. The triple in use is kept in
+# TRIPLE, so that TARGET itself is never assigned here and the recipes see it as it came.
 ifeq ($(origin TARGET),command line)
+TRIPLE        := $(TARGET)
 TARGET_SOURCE := command line
 else ifneq ($(CARGO_BUILD_TARGET),)
-TARGET        := $(CARGO_BUILD_TARGET)
+TRIPLE        := $(CARGO_BUILD_TARGET)
 TARGET_SOURCE := CARGO_BUILD_TARGET
 else
-TARGET        :=
+TRIPLE        :=
 TARGET_SOURCE := not set, the host
 endif
 
 # With a leading space, so that the commands without TARGET stay as they were.
 empty       :=
 space       := $(empty) $(empty)
-TARGET_FLAG := $(if $(TARGET),$(space)--target $(TARGET))
+TARGET_FLAG := $(if $(TRIPLE),$(space)--target $(TRIPLE))
 
 ifneq ($(CARGO_TARGET_DIR),)
 OUT_DIR := $(CARGO_TARGET_DIR)
 else
 OUT_DIR := target
 endif
-RELEASE_DIR := $(OUT_DIR)/$(if $(TARGET),$(TARGET)/)release
+RELEASE_DIR := $(OUT_DIR)/$(if $(TRIPLE),$(TRIPLE)/)release
 
 # A leading `~` in PREFIX is expanded here, because shells such as zsh pass
 # `PREFIX=~/.local` through unexpanded and a non-empty DESTDIR would hide it from the
@@ -41,12 +43,15 @@ PREFIX_DIR := $(patsubst ~/%,$(HOME)/%,$(patsubst ~,$(HOME),$(PREFIX)))
 BINDIR     := $(DESTDIR)$(PREFIX_DIR)/bin
 
 # The systemd user unit is installed for Linux binaries only: with a TARGET if the
-# operating system part of the triple (arch-vendor-os[-env]) is `linux`, without one if
-# `uname -s` says Linux. Its ExecStart= names the binary at run time, so @BINDIR@ is
+# operating system part of the triple is `linux`, without one if `uname -s` says Linux.
+# The test takes the third `-` field and so expects the form arch-vendor-os[-env], which
+# every Rust target for Linux has (`x86_64-unknown-linux-gnu`). In the vendor-less
+# triples of Android (`aarch64-linux-android`) the third field is `android`, so they get
+# no unit, as intended. Its ExecStart= names the binary at run time, so @BINDIR@ is
 # replaced by the path without DESTDIR. The replacement is escaped for the sed expression
 # of `install` (backslash, `&` and the delimiter `|`).
-ifneq ($(TARGET),)
-UNIT_OS         := $(if $(filter linux,$(word 3,$(subst -, ,$(TARGET)))),Linux)
+ifneq ($(TRIPLE),)
+UNIT_OS         := $(if $(filter linux,$(word 3,$(subst -, ,$(TRIPLE)))),Linux)
 else
 UNIT_OS         := $(shell uname -s)
 endif
@@ -76,7 +81,7 @@ $(BINS):
 install:
 	@for bin in $(BINS); do \
 		if [ ! -x '$(RELEASE_DIR)'/"$$bin" ]; then \
-			echo "missing $(RELEASE_DIR)/$$bin: run 'make release$(if $(TARGET), TARGET=$(TARGET))' first" >&2; \
+			echo "missing $(RELEASE_DIR)/$$bin: run 'make release$(if $(TRIPLE), TARGET=$(TRIPLE))' first" >&2; \
 			exit 1; \
 		fi; \
 	done
@@ -136,7 +141,7 @@ help:
 	@echo '  USERUNITDIR  = $(USERUNITDIR)'
 	@echo '                 same ~ expansion as PREFIX; for an install into the home'
 	@echo '                 directory use ~/.local/share/systemd/user'
-	@echo '  TARGET       = $(TARGET)'
+	@echo '  TARGET       = $(TRIPLE)'
 	@echo '                 Rust target triple, from: $(TARGET_SOURCE). Set on the command'
 	@echo '                 line, else taken from CARGO_BUILD_TARGET, else empty for the'
 	@echo '                 host. An environment variable TARGET is ignored'
