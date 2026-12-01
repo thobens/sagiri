@@ -111,7 +111,8 @@ awk -v version="$version" -v x86_64="$sum_x86_64" -v aarch64="$sum_aarch64" '
     { print }
 ' "$pkgbuild" >"$work/PKGBUILD"
 
-# The rendering is complete; only now is <output file> opened.
-if ! cat "$work/PKGBUILD" >"$out"; then
+# The rendering is complete; only now is <output file> opened. The message of bash or cat
+# is dropped, so that the only message is the one of this script.
+if ! { cat "$work/PKGBUILD" >"$out"; } 2>/dev/null; then
     fail "cannot write $out"
 fi
