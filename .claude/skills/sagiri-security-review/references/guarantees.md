@@ -232,13 +232,14 @@ Adversaries: A5, A7.
   with `SHA256SUMS`.
 - Besides the actions, the Rust toolchain and the crates from crates.io (the workspace
   dependencies, `cargo-audit` and `cargo-auditable`), the one piece of code from outside
-  that the release workflow runs is the container image `archlinux:base-devel` of `pkgbuild-check`, pinned by digest and
-  updated by a person (Renovate does not cover it). Its job has `contents: read` and no
-  token in the container; the container runs as a user that is not root, without
-  network, with no variable of the job, and with only the script and the directory of
-  the PKGBUILD and the archive mounted, read-only. Both files are about to be public. Its
-  only result is the status of the job, which gates `publish`; nothing it builds is
-  kept. The worst a bad image can do is pass a PKGBUILD that does not build.
+  that the release workflow runs is the container image `archlinux:base-devel` of
+  `pkgbuild-check`, pinned by digest and updated by a person (Renovate does not cover
+  it). Its job has `contents: read` and no token in the container; the container runs as
+  a user that is not root, without network, with no variable of the job, and with only
+  the script and the directory of the PKGBUILD and the archive mounted, read-only. Both
+  files are about to be public. Its only result is the status of the job, which gates
+  `publish`; nothing it builds is kept. The worst a bad image can do is pass a PKGBUILD
+  that does not build.
 - An automatic dependency update cannot change a replacement: the golden vectors fail
   first.
 - An automatic dependency update that changes what is *detected* is caught by a test, or
