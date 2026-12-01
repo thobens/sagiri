@@ -111,6 +111,9 @@ Read this file before starting any ticket. It holds everything the tickets share
 | [0082](0082-pkgbuild-from-release.md) | PKGBUILD that packages the archive of a GitHub release | 0029, 0035, 0064, 0081 |
 | [0083](0083-unit-starts-after-reboot.md) | Start the enabled systemd unit in an X session that never reaches graphical-session.target | 0033, 0062, 0081, 0082 |
 | [0084](0084-release-version-from-tag.md) | Take the release version from the tag and record it on master | 0035, 0064, 0082 |
+| [0085](0085-release-pkgbuild-script.md) | Render the PKGBUILD of a release with a script of its own | 0084 |
+| [0086](0086-pkgbuild-release-asset.md) | Publish the PKGBUILD as an asset of each release | 0085 |
+| [0087](0087-pkgbuild-checked-before-publication.md) | Build the package from the PKGBUILD before the release is published | 0086 |
 
 Order of the MVP tickets: 0001 → 0002 → 0003 are strictly sequential. After 0003, the
 tickets 0004, 0008 and 0009 are independent of each other. After 0004, the tickets 0005 and
@@ -209,6 +212,23 @@ independent of the tickets 0075 to 0080:
   comment of the PKGBUILD and the "Releasing" section of the user-facing `README.md`. Its
   workflow changes only run on GitHub, and the first release under it is a tag on a commit
   that contains it.
+
+Order of the tickets from 0085 on. They make the PKGBUILD an asset of each release, change
+no Rust code, and run one after another:
+
+- 0085 moves the rendering of the PKGBUILD of one release out of
+  `scripts/release-record.sh` into `scripts/release-pkgbuild.sh`. It is local: no workflow
+  changes, nothing to verify on GitHub.
+- 0086 adds the job `pkgbuild` to the release workflow. It renders the PKGBUILD from the
+  tagged commit and the archives of the run, attests it and hands it to `publish`, which
+  lists it in `SHA256SUMS` and uploads it to the draft. The first release with the asset
+  is a tag on a commit that contains the ticket.
+- 0087 adds the job `pkgbuild-check`, which builds the package from that PKGBUILD with
+  `makepkg` in an Arch Linux container before `publish` starts. It brings the first
+  container image into the workflows. The release has its asset without this ticket; with
+  it, a PKGBUILD that does not build stops the release.
+- 0086 and 0087 touch `.github/workflows/release.yml`, the "Releasing" section of the
+  user-facing `README.md` and `guarantees.md`. Their workflow changes only run on GitHub.
 
 This file already describes the state after all of these tickets (layout, pinned API, files,
 crates, workflows). A ticket from 0014 on edits the user-facing `README.md` and `CLAUDE.md`
@@ -312,11 +332,14 @@ scripts/release-tag-check.sh  0035  tag check of the release workflow; 0084 acce
 scripts/set-version.sh        0084  sets the workspace version in Cargo.toml, Cargo.lock
 scripts/release-record.sh     0084  version and PKGBUILD as master holds them after a
                                     release
+scripts/release-pkgbuild.sh   0085  the PKGBUILD of one release, written to a given path
+scripts/pkgbuild-check.sh     0087  builds the package from a PKGBUILD and its archive
 Makefile                      0027  0033 installs the unit; 0034 audit; 0081 TARGET;
                                     0083 installs the X session fragment
 LICENSE-MIT, LICENSE-APACHE   0028
 packaging/arch/PKGBUILD       0029  0082 packages the archive of a release; 0084 has
-                                    the release workflow write pkgver and checksums
+                                    the release workflow write pkgver and checksums;
+                                    0086 makes it an asset of each release
 packaging/systemd/sagiri-session.service.in
                               0033  user unit, rendered at install time
 packaging/xsession/90-sagiri-session.sh
@@ -324,7 +347,9 @@ packaging/xsession/90-sagiri-session.sh
 .github/workflows/ci.yml      0013  runs scripts/check.sh
 .github/workflows/audit.yml   0034  runs scripts/audit.sh
 .github/workflows/release.yml 0035  builds, audits, packs and publishes a tag; 0084
-                                    sets the version from the tag and records it
+                                    sets the version from the tag and records it;
+                                    0086 publishes the PKGBUILD; 0087 builds the
+                                    package from it first
 .github/renovate.json5        0036
 ```
 
