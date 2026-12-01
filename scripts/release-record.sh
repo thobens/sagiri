@@ -12,6 +12,8 @@
 # - packaging/arch/PKGBUILD: if <version> is not lower than pkgver, the lines pkgver,
 #   pkgrel, sha256sums_x86_64 and sha256sums_aarch64 are set to <version>, 1 and the
 #   checksums of the two Linux archives in <SHA256SUMS file>. No other line changes.
+#   The file is rendered by scripts/release-pkgbuild.sh, which also checks
+#   <SHA256SUMS file> and the four assignments.
 #
 # Versions are compared number by number. Everything is checked before the first file is
 # written, so a run that fails changes nothing. Edits files only: no network, no git
@@ -45,10 +47,14 @@ if [ ! -f "$sums" ] || [ ! -r "$sums" ]; then
     echo "release-record.sh: cannot read $sums" >&2
     exit 2
 fi
-# The file is read before the directory changes, so that a relative path works.
-if ! sums_text="$(cat -- "$sums")"; then
-    echo "release-record.sh: cannot read $sums" >&2
-    exit 2
+# The PKGBUILD is rendered and the input checked on every run, before the directory
+# changes so that a relative path works, and before the first file is written.
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+status=0
+"$(dirname "$0")/release-pkgbuild.sh" "$version" "$sums" "$work/PKGBUILD" || status=$?
+if [ "$status" -ne 0 ]; then
+    exit "$status"
 fi
 
 cd "$(dirname "$0")/.." || exit 1
@@ -85,37 +91,10 @@ compare_versions() {
     echo 0
 }
 
-# The checksum of the archive $1 in the SHA256SUMS file. A line is `<checksum>  <name>`
-# (text mode) or `<checksum> *<name>` (binary mode).
-checksum_of() {
-    local archive="$1" line found=0 checksum=""
-    while IFS= read -r line; do
-        if [[ "$line" =~ ^([^\ ]*)\ [\ *](.*)$ ]] && [ "${BASH_REMATCH[2]}" = "$archive" ]; then
-            found=$((found + 1))
-            checksum="${BASH_REMATCH[1]}"
-        fi
-    done <<<"$sums_text"
-    if [ "$found" -ne 1 ]; then
-        fail "$sums has $found lines for $archive, expected 1"
-    fi
-    if ! [[ "$checksum" =~ ^[0-9a-f]{64}$ ]]; then
-        fail "the checksum of $archive in $sums is not 64 lowercase hexadecimal digits"
-    fi
-    printf '%s\n' "$checksum"
-}
-
-# Checks everything before the first write.
-
-sum_x86_64="$(checksum_of "sagiri-$version-x86_64-unknown-linux-gnu.tar.gz")"
-sum_aarch64="$(checksum_of "sagiri-$version-aarch64-unknown-linux-gnu.tar.gz")"
+# Checks everything before the first write. scripts/release-pkgbuild.sh has checked that
+# the PKGBUILD holds each of the four assignments exactly once.
 
 pkgbuild=packaging/arch/PKGBUILD
-for name in pkgver pkgrel sha256sums_x86_64 sha256sums_aarch64; do
-    count="$(grep -c "^$name=" "$pkgbuild" || true)"
-    if [ "$count" -ne 1 ]; then
-        fail "$pkgbuild holds $count assignments of $name, expected 1"
-    fi
-done
 pkgver="$(sed -n 's/^pkgver=//p' "$pkgbuild")"
 if ! [[ "$pkgver" =~ ^$number\.$number\.$number$ ]]; then
     fail "pkgver in $pkgbuild is not X.Y.Z"
@@ -129,18 +108,8 @@ if ! [[ "$workspace" =~ ^$number\.$number\.$number$ ]]; then
     fail "the workspace version is not X.Y.Z"
 fi
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-
 update_pkgbuild=0
 if [ "$(compare_versions "$version" "$pkgver")" != -1 ]; then
-    awk -v version="$version" -v x86_64="$sum_x86_64" -v aarch64="$sum_aarch64" '
-        /^pkgver=/ { print "pkgver=" version; next }
-        /^pkgrel=/ { print "pkgrel=1"; next }
-        /^sha256sums_x86_64=/ { print "sha256sums_x86_64=(\047" x86_64 "\047)"; next }
-        /^sha256sums_aarch64=/ { print "sha256sums_aarch64=(\047" aarch64 "\047)"; next }
-        { print }
-    ' "$pkgbuild" >"$work/PKGBUILD"
     if ! cmp -s "$work/PKGBUILD" "$pkgbuild"; then
         update_pkgbuild=1
     fi
