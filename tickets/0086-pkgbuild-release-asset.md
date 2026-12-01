@@ -1,7 +1,7 @@
 ---
 id: "0086"
 title: Publish the PKGBUILD as an asset of each release
-status: todo
+status: done
 depends_on: ["0085"]
 ---
 

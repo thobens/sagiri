@@ -222,6 +222,10 @@ Adversaries: A5, A7.
   the tag (`scripts/set-version.sh`, which changes only the version in `Cargo.toml` and
   the two workspace entries of `Cargo.lock`), with `cargo auditable`, audited against
   RustSec, and published with a build provenance attestation from pinned actions.
+- The PKGBUILD of a release is rendered by the release workflow from
+  `packaging/arch/PKGBUILD` of the tagged commit and the checksums of the archives of the
+  same run, attested like the archives, and an asset of the immutable release. It pins
+  the archives that `makepkg` downloads.
 - An automatic dependency update cannot change a replacement: the golden vectors fail
   first.
 - An automatic dependency update that changes what is *detected* is caught by a test, or

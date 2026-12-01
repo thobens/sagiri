@@ -10,9 +10,21 @@ name: Release
 # (scripts/set-version.sh) before they check, build and pack; the tag check refuses a
 # version lower than the one in Cargo.toml. These steps are gated on the ref, so a dry run
 # from a tag builds what the release of that tag would build, and a dry run from a branch
-# builds the workspace version. After the release is published, `record` checks out the
-# tip of master, brings Cargo.toml, Cargo.lock and packaging/arch/PKGBUILD to the release
-# with scripts/release-record.sh and the published SHA256SUMS, and pushes that commit to
+# builds the workspace version.
+#
+# `pkgbuild` renders the PKGBUILD of the release from packaging/arch/PKGBUILD of the ref of
+# the run and the checksums of the Linux archives of `build`, with
+# scripts/release-pkgbuild.sh, attests it like the archives and hands it on as the
+# artifact sagiri-PKGBUILD. It runs on every event, so a dry run shows the PKGBUILD too.
+# `publish` has no checkout and runs no script of the repository. PKGBUILD is the fourth
+# file it publishes next to the three archives: SHA256SUMS lists the four, and before the
+# draft is created `publish` checks that the PKGBUILD names the version of the tag and the
+# checksums that SHA256SUMS gives for the two Linux archives. All assets are uploaded to
+# the draft, since a published immutable release takes none.
+#
+# After the release is published, `record` checks out the tip of master, brings
+# Cargo.toml, Cargo.lock and packaging/arch/PKGBUILD to the release with
+# scripts/release-record.sh and the published SHA256SUMS, and pushes that commit to
 # master. A push with the GITHUB_TOKEN starts no workflow.
 
 on:
@@ -123,8 +135,69 @@ jobs:
           path: ${{ steps.package.outputs.archive }}
           if-no-files-found: error
 
-  publish:
+  pkgbuild:
     needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # The template is packaging/arch/PKGBUILD of the ref of the run: its list of the
+      # files of the archive belongs to the commit that built the archives.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sagiri-*
+          path: ${{ runner.temp }}/archives
+          merge-multiple: true
+      # The version of the archives: on a tag ref the version of the tag, as `build` sets
+      # it, otherwise the workspace version, read as scripts/package.sh reads it.
+      - if: github.ref_type != 'tag'
+        run: rustup toolchain install
+      - id: version
+        name: Read the version of the archives
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            version="${TAG#v}"
+          else
+            version="$(cargo metadata --format-version 1 --no-deps --locked |
+              jq -r '.packages[] | select(.name == "sagiri") | .version')"
+          fi
+          if [ -z "$version" ]; then
+            echo "could not read the version of the archives" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # The checksums and the PKGBUILD are written outside the checkout.
+      - name: Render the PKGBUILD
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          sums="$RUNNER_TEMP/SHA256SUMS"
+          out="$RUNNER_TEMP/pkgbuild/PKGBUILD"
+          (cd "$RUNNER_TEMP/archives" && sha256sum -- *.tar.gz) > "$sums"
+          mkdir -p "$(dirname "$out")"
+          scripts/release-pkgbuild.sh "$VERSION" "$sums" "$out"
+          bash -n "$out"
+      - name: Attest build provenance
+        if: github.event_name == 'push'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/pkgbuild/PKGBUILD
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sagiri-PKGBUILD
+          path: ${{ runner.temp }}/pkgbuild/PKGBUILD
+          if-no-files-found: error
+
+  publish:
+    needs: pkgbuild
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
@@ -142,14 +215,56 @@ jobs:
       - name: Write SHA256SUMS
         working-directory: dist
         run: |
-          shopt -s nullglob
+          shopt -s nullglob dotglob
           archives=(*.tar.gz)
+          files=(*)
           if [ "${#archives[@]}" -ne 3 ]; then
-            echo "expected 3 archives, found ${#archives[@]}" >&2
+            echo "expected 3 archives in dist/, found ${#archives[@]}" >&2
             exit 1
           fi
-          sha256sum -- "${archives[@]}" > SHA256SUMS
+          if [ ! -f PKGBUILD ]; then
+            echo "dist/ holds no file PKGBUILD" >&2
+            exit 1
+          fi
+          if [ "${#files[@]}" -ne 4 ]; then
+            echo "expected 3 archives and PKGBUILD in dist/, found ${#files[@]} entries" >&2
+            exit 1
+          fi
+          sha256sum -- "${archives[@]}" PKGBUILD > SHA256SUMS
           cat SHA256SUMS
+      # The PKGBUILD must name the version of the tag and pin the checksums that
+      # SHA256SUMS gives for its two Linux archives. The messages name the file and the
+      # archive, never a checksum.
+      - name: Check the PKGBUILD
+        working-directory: dist
+        run: |
+          version="${TAG#v}"
+          fail() {
+            echo "dist/PKGBUILD: $1" >&2
+            exit 1
+          }
+          if [ ! -f PKGBUILD ]; then
+            echo "dist/PKGBUILD is missing" >&2
+            exit 1
+          fi
+          if [ "$(grep -c '^pkgver=' PKGBUILD)" -ne 1 ] ||
+            [ "$(grep -cxF "pkgver=$version" PKGBUILD)" -ne 1 ]; then
+            fail "does not hold the line pkgver=$version exactly once"
+          fi
+          for arch in x86_64 aarch64; do
+            archive="sagiri-$version-$arch-unknown-linux-gnu.tar.gz"
+            lines="$(awk -v a="$archive" '$2 == a' SHA256SUMS | wc -l)"
+            if [ "$lines" -ne 1 ]; then
+              echo "SHA256SUMS has $lines lines for $archive, expected 1" >&2
+              exit 1
+            fi
+            sum="$(awk -v a="$archive" '$2 == a { print $1 }' SHA256SUMS)"
+            if [ "$(grep -c "^sha256sums_$arch=" PKGBUILD)" -ne 1 ] ||
+              [ "$(grep -cxF "sha256sums_$arch=('$sum')" PKGBUILD)" -ne 1 ]; then
+              fail "the checksum of $archive differs from the one in SHA256SUMS"
+            fi
+          done
+          echo "dist/PKGBUILD names $version and the checksums of its two Linux archives"
       - name: Remove a draft of an earlier run, refuse a published release
         run: |
           releases="$(gh api --paginate "repos/$GH_REPO/releases" \
@@ -169,8 +284,8 @@ jobs:
           gh release create "$TAG"
           --draft --verify-tag --generate-notes
           --title "Sagiri ${TAG#v}"
-      - name: Upload the archives and SHA256SUMS
-        run: gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS
+      - name: Upload the archives, PKGBUILD and SHA256SUMS
+        run: gh release upload "$TAG" dist/*.tar.gz dist/PKGBUILD dist/SHA256SUMS
       - name: Publish the release
         run: gh release edit "$TAG" --draft=false
 

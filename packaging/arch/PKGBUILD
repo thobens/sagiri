@@ -1,8 +1,12 @@
 # Packages the Linux archive of the published release v$pkgver of thobens/sagiri. makepkg
 # downloads sagiri-$pkgver-<arch>-unknown-linux-gnu.tar.gz from the release, refuses it
 # unless its SHA-256 equals the pinned value below, and packages its files unchanged.
-# Nothing is compiled and the checkout is not read. Run `make pkg` in the repository root,
-# or `makepkg -f` in this directory.
+# Nothing is compiled and the checkout is not read. In the repository, run `make pkg` in
+# its root, or `makepkg -f` in this directory.
+#
+# The file is also an asset of each release, named PKGBUILD, there with pkgver, pkgrel and
+# the checksums of that release. `makepkg -f` in the directory of the file is all it
+# needs.
 #
 # pkgver, pkgrel and the two checksums are written by the release workflow after it
 # publishes a release, with scripts/release-record.sh and the file SHA256SUMS of that

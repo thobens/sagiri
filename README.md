@@ -35,11 +35,14 @@ variables.
 
 ### From a release
 
-Each release on GitHub has one archive per platform and a file `SHA256SUMS`:
+Each release on GitHub has one archive per platform, a `PKGBUILD` and a file
+`SHA256SUMS`:
 
 - `sagiri-<version>-x86_64-unknown-linux-gnu.tar.gz`
 - `sagiri-<version>-aarch64-unknown-linux-gnu.tar.gz`
 - `sagiri-<version>-aarch64-apple-darwin.tar.gz`
+- `PKGBUILD`, for Arch Linux; see [Arch Linux](#arch-linux)
+- `SHA256SUMS`, the checksums of the three archives and the `PKGBUILD`
 
 The Linux archives are built on Ubuntu 24.04 and need a glibc at least that new. The macOS
 archive is for Apple silicon. On macOS `sagiri-session` only says that session mode is not
@@ -134,11 +137,35 @@ a release are built natively on one runner per platform and do not use `TARGET`.
 
 ### Arch Linux
 
-On Arch Linux and its derivatives, `make pkg` downloads the Linux archive of the release
-that `packaging/arch/PKGBUILD` names, checks it against the checksum pinned there and
-packages its files with `makepkg`. It needs network access and no Rust toolchain; nothing
-is built. The package `sagiri-bin` is left in `packaging/arch`. `pacman` then installs and
-removes it like any other package:
+On Arch Linux and its derivatives, the `PKGBUILD` of a release builds the package
+`sagiri-bin` from the Linux archive of that release. In an empty directory, download
+`PKGBUILD` and `SHA256SUMS` of the release, check the `PKGBUILD` with the three commands of
+[From a release](#from-a-release), then build and install the package:
+
+```
+sha256sum -c --ignore-missing SHA256SUMS
+gh release verify-asset v<version> PKGBUILD --repo thobens/sagiri
+gh attestation verify PKGBUILD --repo thobens/sagiri \
+    --signer-workflow thobens/sagiri/.github/workflows/release.yml \
+    --source-ref refs/tags/v<version>
+makepkg -si
+```
+
+`sudo pacman -R sagiri-bin` removes the package. No clone and no Rust toolchain are
+needed; nothing is built.
+
+The `PKGBUILD` pins the checksums of the two Linux archives, and `makepkg` refuses an
+archive with another checksum. A `PKGBUILD` that passes the three commands therefore ties
+the archive that `makepkg` downloads to the release. The archive needs no check of its own
+on this way. A `PKGBUILD` is a script that `makepkg` runs: it is checked before `makepkg`,
+not after.
+
+The releases up to and including `v0.2.0` have no `PKGBUILD` asset. For them, and in a
+checkout of the repository, `make pkg` downloads the Linux archive of the release that
+`packaging/arch/PKGBUILD` names, checks it against the checksum pinned there and packages
+its files with `makepkg`. It needs network access and no Rust toolchain; nothing is built.
+The package `sagiri-bin` is left in `packaging/arch`. `pacman` then installs and removes it
+like any other package:
 
 ```
 make pkg
@@ -900,7 +927,11 @@ The tag starts `.github/workflows/release.yml`:
 - It runs `scripts/check.sh`, builds the three archives natively on Linux x86_64, Linux
   arm64 and macOS arm64 with `cargo auditable`, checks the binaries with
   `scripts/audit.sh`, attests the build provenance of each archive and publishes the
-  release with the archives and `SHA256SUMS`.
+  release with the archives, the PKGBUILD and `SHA256SUMS`. The PKGBUILD is rendered from
+  `packaging/arch/PKGBUILD` of the tagged commit and the checksums of the archives of the
+  same run (`scripts/release-pkgbuild.sh`) and attested like the archives; `SHA256SUMS`
+  lists it too. Before the draft release is created, the workflow checks that the
+  PKGBUILD names the version of the tag and the checksums of its two Linux archives.
 - After the release is published, the job `record` commits the version and the PKGBUILD
   of the release to `master` as `github-actions[bot]`, with the message
   `Set the version to <version>`. It writes them with `scripts/release-record.sh`, which
@@ -915,8 +946,9 @@ tag would build; started from a branch, it builds the workspace version.
 release before it, so building a release from its tag needs
 `scripts/set-version.sh <version>` first.
 
-Between the publication and the commit of `record` the PKGBUILD names the release before
-it. If `record` fails, run the job again, or download `SHA256SUMS` of the release, run
+Between the publication and the commit of `record` the PKGBUILD on `master` names the
+release before it. The asset `PKGBUILD` of the release is right from the publication. If
+`record` fails, run the job again, or download `SHA256SUMS` of the release, run
 `scripts/release-record.sh <version> <path of SHA256SUMS>` and commit the result to
 `master`.
 
