@@ -230,8 +230,9 @@ Adversaries: A5, A7.
   `pkgbuild-check`): the pinned checksum, `check()` and `package()` pass, and the
   binaries of the package are those of the archive. The aarch64 line is only compared
   with `SHA256SUMS`.
-- The one piece of code from outside the `actions` organisation in the release workflow
-  is the container image `archlinux:base-devel` of `pkgbuild-check`, pinned by digest and
+- Besides the actions, the Rust toolchain and the crates from crates.io (the workspace
+  dependencies, `cargo-audit` and `cargo-auditable`), the one piece of code from outside
+  that the release workflow runs is the container image `archlinux:base-devel` of `pkgbuild-check`, pinned by digest and
   updated by a person (Renovate does not cover it). Its job has `contents: read` and no
   token in the container; the container runs as a user that is not root, without
   network, with no variable of the job, and with only the script and the directory of

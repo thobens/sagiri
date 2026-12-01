@@ -8,9 +8,9 @@
 #
 # <directory> holds a file PKGBUILD and the archive that its source array names for the
 # architecture of the machine (`uname -m`). The two files are copied to a temporary
-# directory and `makepkg -f --check` runs there, with PKGEXT=.pkg.tar.zst as in the target
-# pkg of the Makefile and PKGDEST and BUILDDIR in the temporary directory. <directory> is
-# not written to, and the temporary directory is removed afterwards.
+# directory and `makepkg -f --check --nosign` runs there, with PKGEXT=.pkg.tar.zst as in
+# the target pkg of the Makefile and PKGDEST and BUILDDIR in the temporary directory.
+# <directory> is not written to, and the temporary directory is removed afterwards.
 #
 # makepkg finds the archive next to the PKGBUILD and downloads nothing. It checks the
 # pinned checksum, runs check() and runs package(). The script then requires exactly one
@@ -103,7 +103,7 @@ mkdir -- "$work/build" "$work/pkg" "$work/archive" "$work/package"
 cp -- "$dir/PKGBUILD" "$dir/$archive" "$work/build/"
 
 if ! (cd "$work/build" &&
-    PKGDEST="$work/pkg" BUILDDIR="$work/build" PKGEXT=.pkg.tar.zst makepkg -f --check); then
+    PKGDEST="$work/pkg" BUILDDIR="$work/build" PKGEXT=.pkg.tar.zst makepkg -f --check --nosign); then
     fail "makepkg failed for $dir/PKGBUILD"
 fi
 

@@ -117,8 +117,8 @@ jobs:
           fi
       - run: >-
           cargo install --locked
-          cargo-audit@$CARGO_AUDIT_VERSION
-          cargo-auditable@$CARGO_AUDITABLE_VERSION
+          "cargo-audit@$CARGO_AUDIT_VERSION"
+          "cargo-auditable@$CARGO_AUDITABLE_VERSION"
       # On the ref, like in `verify`: the binaries, their --version and the archive name
       # carry the version of the tag.
       - name: Set the workspace version from the tag
