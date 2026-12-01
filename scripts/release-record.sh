@@ -51,8 +51,12 @@ fi
 # changes so that a relative path works, and before the first file is written.
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+# Its messages name files, archives and assignments, never content; they are passed on
+# under the name of this script, so that the output stays as it was.
 status=0
-"$(dirname "$0")/release-pkgbuild.sh" "$version" "$sums" "$work/PKGBUILD" || status=$?
+"$(dirname "$0")/release-pkgbuild.sh" "$version" "$sums" "$work/PKGBUILD" \
+    2>"$work/messages" || status=$?
+sed 's/^release-pkgbuild\.sh: /release-record.sh: /' "$work/messages" >&2
 if [ "$status" -ne 0 ]; then
     exit "$status"
 fi
