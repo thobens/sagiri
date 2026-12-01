@@ -114,6 +114,8 @@ Read this file before starting any ticket. It holds everything the tickets share
 | [0085](0085-release-pkgbuild-script.md) | Render the PKGBUILD of a release with a script of its own | 0084 |
 | [0086](0086-pkgbuild-release-asset.md) | Publish the PKGBUILD as an asset of each release | 0085 |
 | [0087](0087-pkgbuild-checked-before-publication.md) | Build the package from the PKGBUILD before the release is published | 0086 |
+| [0088](0088-tray-menu-with-version.md) | Menu on the tray icon that shows the version | 0039 |
+| [0089](0089-core-docs-brought-up-to-date.md) | Bring the `sagiri-core` documentation up to date and test its examples | 0037, 0080 |
 
 Order of the MVP tickets: 0001 → 0002 → 0003 are strictly sequential. After 0003, the
 tickets 0004, 0008 and 0009 are independent of each other. After 0004, the tickets 0005 and
@@ -230,6 +232,20 @@ no Rust code, and run one after another:
 - 0086 and 0087 touch `.github/workflows/release.yml`, the "Releasing" section of the
   user-facing `README.md` and `guarantees.md`. Their workflow changes only run on GitHub.
 
+Order of the tickets from 0088 on. The two are independent of each other and of the
+tickets 0081 to 0087, and may run in any order:
+
+- 0088 gives the tray icon of ticket 0039 a menu on a click with the right mouse button.
+  Its first and only entry shows the version. It touches `session/tray.rs`,
+  `session/x11_tray.rs`, `tests/session_x11.rs`, the "Session mode" section of the
+  user-facing `README.md` and `guarantees.md`. Its X11 tests run under `scripts/x11-test.sh`
+  only, and it has a manual check on a desktop with a tray.
+- 0089 reads the documentation of `sagiri-core` against the code as it is after ticket
+  0080, corrects it, and adds `tests/doc_examples.rs`, which fails for a public function
+  without an example. It changes comment lines only in `crates/sagiri-core/src`, and one
+  line each in `CLAUDE.md` and the "Checks" section of the user-facing `README.md`.
+- Expected trivial merge conflict: the user-facing `README.md`.
+
 This file already describes the state after all of these tickets (layout, pinned API, files,
 crates, workflows). A ticket from 0014 on edits the user-facing `README.md` and `CLAUDE.md`
 where its scope says so, and leaves this file alone.
@@ -301,6 +317,7 @@ crates/sagiri-core/           library: detection and pseudonymization, no termin
   src/rules/phone.rs          0009
   src/rules/term.rs           0012
   src/config.rs               0012  0018 adds the [session] table
+  tests/doc_examples.rs       0089  every public function has an example
 crates/sagiri/                library `sagiri` and three binaries
   src/lib.rs                  0014  the modules below, shared by all binaries
   src/main.rs                 0001  binary `sagiri`: clap; 0005 mode dispatch
@@ -315,12 +332,14 @@ crates/sagiri/                library `sagiri` and three binaries
   src/session/mod.rs          0019
   src/session/core.rs         0019  Session, Event, run_loop; 0024 mirror
   src/session/notify.rs       0019  Notice, Notifier; 0020 stderr; 0022 notify-send
-  src/session/tray.rs         0039  TrayState, TrayNotifier, icon, protocol helpers
+  src/session/tray.rs         0039  TrayState, TrayNotifier, icon, protocol helpers;
+                                    0088 menu entries, layout, position
   src/session/control.rs      0020  socket protocol, single instance
   src/session/daemon.rs       0020  wires session, control, signals, backend
   src/session/backend.rs      0020  seam; 0021 detect(); 0039 starts the tray
   src/session/x11.rs          0021  watcher thread; 0023 key grab; 0025 PRIMARY
-  src/session/x11_tray.rs     0039  tray thread: docks the icon, draws it, reports clicks
+  src/session/x11_tray.rs     0039  tray thread: docks the icon, draws it, reports clicks;
+                                    0088 opens, draws and closes the menu
   src/session/hotkey.rs       0023  hotkey parser and pure helpers
   src/session/settle.rs       0025  PRIMARY settle state machine
 scripts/check.sh              0001  the quality gate; 0037 builds the core docs
@@ -524,6 +543,13 @@ impl TrayState {
     pub fn set_waker(&self, waker: impl Fn() + Send + Sync + 'static);
 }
 pub struct TrayNotifier { /* .. */ }                   // a Notifier that feeds a TrayState
+/// One line of the menu on the tray icon.                // 0088
+pub enum MenuEntry {
+    /// Shows text and does nothing.
+    Info(String),
+}
+/// The entries from top to bottom. The first is `Info("Sagiri <version>")`.
+pub fn menu(version: &str) -> Vec<MenuEntry>;
 ```
 
 Threads in `sagiri-session`: the main thread owns the `Session` and with it the clipboard.
@@ -714,5 +740,7 @@ Rules for the two crates added from ticket 0020 on:
 - Doc comments and examples for the library target of `crates/sagiri`
 - Following keyboard layout changes while `sagiri-session` runs
 - Keeping rich clipboard formats in session mode when they hold no finding
-- A menu on the tray icon, an icon state for failures, and a StatusNotifierItem icon for
-  desktops whose tray does not speak XEmbed
+- Entries of the tray menu that do something (start, stop, quit), keyboard control of the
+  menu and a menu font that follows the resolution of the screen
+- An icon state of the tray icon for failures, and a StatusNotifierItem icon for desktops
+  whose tray does not speak XEmbed
