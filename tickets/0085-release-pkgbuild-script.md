@@ -1,7 +1,7 @@
 ---
 id: "0085"
 title: Render the PKGBUILD of a release with a script of its own
-status: todo
+status: done
 depends_on: ["0084"]
 ---
 
