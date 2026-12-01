@@ -15,7 +15,8 @@ name: Release
 # `pkgbuild` renders the PKGBUILD of the release from packaging/arch/PKGBUILD of the ref of
 # the run and the checksums of the archives of `build`, with scripts/release-pkgbuild.sh,
 # which takes the two Linux ones from them. It attests the file like the archives and
-# hands it on as the artifact sagiri-PKGBUILD. It runs on every event, so a dry run shows the PKGBUILD too.
+# hands it on as the artifact sagiri-PKGBUILD. It runs on every event, so a dry run shows
+# the PKGBUILD too.
 # `publish` has no checkout and runs no script of the repository. PKGBUILD is the fourth
 # file it publishes next to the three archives: SHA256SUMS lists the four, and before the
 # draft is created `publish` checks that the PKGBUILD names the version of the tag and the
