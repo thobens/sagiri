@@ -930,8 +930,12 @@ The tag starts `.github/workflows/release.yml`:
   release with the archives, the PKGBUILD and `SHA256SUMS`. The PKGBUILD is rendered from
   `packaging/arch/PKGBUILD` of the tagged commit and the checksums of the archives of the
   same run (`scripts/release-pkgbuild.sh`) and attested like the archives; `SHA256SUMS`
-  lists it too. Before the draft release is created, the workflow checks that the
-  PKGBUILD names the version of the tag and the checksums of its two Linux archives.
+  lists it too. Before anything is published, the job `pkgbuild-check` builds the package
+  from the PKGBUILD and the x86_64 archive of the run with `makepkg`, in an Arch Linux
+  container without network: the pinned checksum, `check()` and `package()` must pass,
+  and the binaries of the package must be those of the archive. Before the draft release
+  is created, the workflow checks that the PKGBUILD names the version of the tag and the
+  checksums of its two Linux archives.
 - After the release is published, the job `record` commits the version and the PKGBUILD
   of the release to `master` as `github-actions[bot]`, with the message
   `Set the version to <version>`. It writes them with `scripts/release-record.sh`, which
@@ -955,7 +959,11 @@ release before it. The asset `PKGBUILD` of the release is right from the publica
 The workflow fails unless the tag is `v` followed by a version `X.Y.Z` that is not lower
 than the workspace version, and the tagged commit is on `master`
 (`scripts/release-tag-check.sh <tag>`). `scripts/package.sh <target>` packs the release
-binaries that are already built into `dist/`.
+binaries that are already built into `dist/`. `scripts/pkgbuild-check.sh <directory>` is
+the check of `pkgbuild-check` on an Arch machine: `<directory>` holds a PKGBUILD, for
+example one written by `scripts/release-pkgbuild.sh`, and the Linux archive it names for
+the machine; the script builds the package in a temporary directory, installs nothing and
+does not run as root.
 
 With the repository setting for immutable releases enabled (Settings, General, Releases),
 a published release cannot be changed or repeated: its tag and assets are fixed. A mistake
@@ -969,7 +977,10 @@ Renovate, as the hosted Mend Renovate GitHub App, opens one pull request per upd
 configuration is `.github/renovate.json5`. It covers the crates in the `Cargo.toml` files
 and `Cargo.lock`, the actions in the workflows, which stay pinned to a commit SHA, the
 `*_VERSION` variables in the workflows, each of which has a `# renovate:` comment line above
-it that names the crate, and the Rust version in `rust-toolchain.toml`.
+it that names the crate, and the Rust version in `rust-toolchain.toml`. It does not cover
+the container image `archlinux:base-devel` of the release workflow, which is pinned by
+digest in the variable `ARCHLINUX_IMAGE`; a person updates the digest and the comment
+above it with the tag and the date.
 
 - A patch update of any version, and a minor update of a version from 1.0 on (`4.6` to
   `4.7`), gets its pull request seven days after the release. Before that, Renovate creates

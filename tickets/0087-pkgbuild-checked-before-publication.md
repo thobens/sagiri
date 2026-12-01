@@ -1,7 +1,7 @@
 ---
 id: "0087"
 title: Build the package from the PKGBUILD before the release is published
-status: todo
+status: done
 depends_on: ["0086"]
 ---
 

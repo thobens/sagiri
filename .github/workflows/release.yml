@@ -17,6 +17,15 @@ name: Release
 # which takes the two Linux ones from them. It attests the file like the archives and
 # hands it on as the artifact sagiri-PKGBUILD. It runs on every event, so a dry run shows
 # the PKGBUILD too.
+#
+# `pkgbuild-check` builds the package from that PKGBUILD and the x86_64 archive of the run
+# with scripts/pkgbuild-check.sh (makepkg: the pinned checksum, check() and package()) in
+# a container of the image ARCHLINUX_IMAGE, pinned by digest. The container has no
+# network, no variable of the job and runs as a user that is not root; only the script
+# and the directory with the two files are mounted, read-only. The job has
+# `contents: read`, and its only result is its status. It runs on every event, so a dry
+# run shows whether the release would pass. `publish` needs it.
+#
 # `publish` has no checkout and runs no script of the repository. PKGBUILD is the fourth
 # file it publishes next to the three archives: SHA256SUMS lists the four, and before the
 # draft is created `publish` checks that the PKGBUILD names the version of the tag and the
@@ -47,6 +56,10 @@ env:
   CARGO_AUDIT_VERSION: 0.23.0
   # renovate: datasource=crate depName=cargo-auditable
   CARGO_AUDITABLE_VERSION: 0.7.8
+  # The image of `pkgbuild-check`, by digest. Taken from the tag base-devel
+  # (base-devel-20261129.0.632636) on 2026-12-01. Not covered by Renovate: a person
+  # updates the digest and this comment.
+  ARCHLINUX_IMAGE: archlinux:base-devel@sha256:25f10772416c8021a1a6bbdc2598c76b71645cc405335b52c02d13bdf37059a3
 
 jobs:
   verify:
@@ -197,8 +210,40 @@ jobs:
           path: ${{ runner.temp }}/pkgbuild/PKGBUILD
           if-no-files-found: error
 
-  publish:
+  pkgbuild-check:
     needs: pkgbuild
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The PKGBUILD and the archive it names for x86_64, in one directory outside the
+      # checkout.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sagiri-x86_64-unknown-linux-gnu
+          path: ${{ runner.temp }}/pkgbuild-check
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sagiri-PKGBUILD
+          path: ${{ runner.temp }}/pkgbuild-check
+      # makepkg finds the archive next to the PKGBUILD; without network a PKGBUILD that
+      # names another file fails instead of downloading it. No --env: no variable of the
+      # job reaches the container. 65534 is the user nobody of the image.
+      - name: Build the package in an Arch Linux container
+        run: >-
+          docker run --rm
+          --network none
+          --user 65534:65534
+          --volume "$GITHUB_WORKSPACE/scripts/pkgbuild-check.sh:/check/pkgbuild-check.sh:ro"
+          --volume "$RUNNER_TEMP/pkgbuild-check:/input:ro"
+          "$ARCHLINUX_IMAGE"
+          /check/pkgbuild-check.sh /input
+
+  publish:
+    needs: pkgbuild-check
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
