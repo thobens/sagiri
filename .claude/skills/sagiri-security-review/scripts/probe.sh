@@ -13,12 +13,16 @@
 #                  value. Not together with --config.
 #   --kept         print only the lines that came out unchanged
 #   --summary      print only the counts of kept and changed lines
+#   --scheme LABEL the scheme of the test key: v2 (default, the scheme of a new key) or
+#                  v1 (a key file without a scheme line, as every key created before
+#                  sagiri/v2). Compare both when a rule behaves differently by scheme.
 #   --release      use a release build and print the time the run took
 #   --root DIR     probe another checkout, for example the worktree of a ticket branch
 #
 # The run is isolated from the real user data:
-#   - the key is the published test key of the golden vectors (bytes 00 01 .. 1f), so a
-#     probe gives the same output on every machine and can be quoted in a report;
+#   - the key is the published test key of the golden vectors (bytes 00 01 .. 1f) under
+#     the chosen scheme, so a probe gives the same output on every machine and can be
+#     quoted in a report together with the scheme;
 #   - the config is a copy of the given file or an empty one, never
 #     ~/.config/sagiri/config.toml. Error messages name the copy;
 #   - the environment is emptied, and HOME and the XDG directories point into a temporary
@@ -46,6 +50,7 @@ corpus=0
 kept_only=0
 summary=0
 profile=debug
+scheme=v2
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --root)
@@ -59,6 +64,10 @@ while [ "$#" -gt 0 ]; do
         --only)
             shift
             only="${1:?--only needs a kind}"
+            ;;
+        --scheme)
+            shift
+            scheme="${1:?--scheme needs a label}"
             ;;
         --corpus) corpus=1 ;;
         --kept) kept_only=1 ;;
@@ -90,6 +99,14 @@ if [ -n "$only" ]; then
             ;;
     esac
 fi
+case "$scheme" in
+    v1 | sagiri/v1) scheme_line="" ;;
+    v2 | sagiri/v2) scheme_line="scheme sagiri/v2" ;;
+    *)
+        echo "probe.sh: unknown scheme: $scheme (one of: v1, v2)" >&2
+        exit 2
+        ;;
+esac
 if [ -z "$root" ]; then
     root="$(git -C "$here" rev-parse --show-toplevel)"
 fi
@@ -119,7 +136,10 @@ else
 fi
 (
     umask 077
-    printf '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n' >"$tmp/home/key"
+    {
+        printf '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n'
+        [ -z "$scheme_line" ] || printf '%s\n' "$scheme_line"
+    } >"$tmp/home/key"
 )
 
 cd "$root"
@@ -163,6 +183,7 @@ else
     cat "$tmp/out"
 fi
 
+echo "# scheme: sagiri/${scheme#sagiri/}"
 echo "# exit status: $status"
 if [ "$profile" = release ]; then
     awk -v a="$started" -v b="$finished" 'BEGIN { printf "# time: %.2f s (release build)\n", b - a }'
