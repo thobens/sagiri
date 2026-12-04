@@ -1956,9 +1956,11 @@ fn x11_tray_off_requests_no_dock() {
 /// The colours of the tray menu, as `src/session/tray.rs` defines them.
 const MENU_BACKGROUND: (u8, u8, u8) = (0x26, 0x26, 0x26);
 const MENU_TEXT: (u8, u8, u8) = (0xe6, 0xe6, 0xe6);
+const MENU_BORDER: (u8, u8, u8) = (0x90, 0x90, 0x90);
 
-/// Where a click lands that is away from the icon and from a menu opened on the icon.
-const ELSEWHERE: (i16, i16) = (600, 600);
+/// Where a click lands that is away from the icon and from a menu opened on the icon,
+/// and on the 640x480 screen that `xvfb-run` starts by default.
+const ELSEWHERE: (i16, i16) = (300, 300);
 
 /// A connection of its own that looks at the windows on the screen, so that it outlives
 /// a `TrayManager`.
@@ -2091,6 +2093,59 @@ impl Observer {
             .data
     }
 
+    /// The pixel value of `color` in the screen's default colour map, which the menu
+    /// uses.
+    fn pixel(&self, (red, green, blue): (u8, u8, u8)) -> u32 {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let colors = self.conn.setup().roots[self.screen].default_colormap;
+        let wide = |c: u8| u16::from(c) * 257;
+        self.conn
+            .alloc_color(colors, wide(red), wide(green), wide(blue))
+            .unwrap()
+            .reply()
+            .unwrap()
+            .pixel
+    }
+
+    /// The pixel values of the rectangle at `x`, `y` of `width` by `height` in `drawable`,
+    /// row by row.
+    fn pixels(&self, drawable: u32, (x, y): (i16, i16), (width, height): (u16, u16)) -> Vec<u32> {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, ImageOrder};
+
+        let setup = self.conn.setup();
+        let image = self
+            .conn
+            .get_image(ImageFormat::Z_PIXMAP, drawable, x, y, width, height, !0)
+            .unwrap()
+            .reply()
+            .expect("cannot read the pixels");
+        let format = setup
+            .pixmap_formats
+            .iter()
+            .find(|f| f.depth == image.depth)
+            .unwrap();
+        let bits = usize::from(format.bits_per_pixel);
+        assert!(bits >= 8, "{bits} bits per pixel");
+        let bytes = bits / 8;
+        let pad = usize::from(format.scanline_pad);
+        let row = (usize::from(width) * bits).div_ceil(pad) * pad / 8;
+        let lsb_first = setup.image_byte_order == ImageOrder::LSB_FIRST;
+        image
+            .data
+            .chunks(row)
+            .flat_map(|line| line.chunks(bytes).take(usize::from(width)))
+            .map(|raw| {
+                raw.iter().enumerate().fold(0u32, |value, (i, &byte)| {
+                    let shift = if lsb_first { i } else { bytes - 1 - i };
+                    value | (u32::from(byte) << (8 * shift))
+                })
+            })
+            .collect()
+    }
+
     /// The width of `text` in the font `fixed`, and the font's ascent and descent.
     fn text_extents(&self, text: &str) -> (u16, sagiri::session::tray::MenuFont) {
         use x11rb::connection::Connection as _;
@@ -2140,17 +2195,7 @@ impl Observer {
         };
 
         let screen = &self.conn.setup().roots[self.screen];
-        let colors = screen.default_colormap;
-        let pixel = |(red, green, blue): (u8, u8, u8)| {
-            let wide = |c: u8| u16::from(c) * 257;
-            self.conn
-                .alloc_color(colors, wide(red), wide(green), wide(blue))
-                .unwrap()
-                .reply()
-                .unwrap()
-                .pixel
-        };
-        let (background, foreground) = (pixel(MENU_BACKGROUND), pixel(MENU_TEXT));
+        let (background, foreground) = (self.pixel(MENU_BACKGROUND), self.pixel(MENU_TEXT));
         let window = self.conn.generate_id().unwrap();
         self.conn
             .create_window(
@@ -2290,10 +2335,109 @@ fn x11_tray_menu_shows_the_version() {
     wait_for("the menu to show the version", || {
         (observer.image(menu, layout.width, layout.height) == expected).then_some(())
     });
-    let (background, text) = (manager.pixel(MENU_BACKGROUND), manager.pixel(MENU_TEXT));
+    let (background, text) = (observer.pixel(MENU_BACKGROUND), observer.pixel(MENU_TEXT));
     assert_ne!(background, text);
-    assert!(manager.count_in(menu, layout.width, layout.height, background) > 0);
-    assert!(manager.count_in(menu, layout.width, layout.height, text) > 0);
+    let inside = observer.pixels(menu, (0, 0), (layout.width, layout.height));
+    assert!(inside.contains(&background));
+    assert!(inside.contains(&text));
+
+    // The border, one pixel around the inside, as the screen shows it.
+    let border = observer.pixel(MENU_BORDER);
+    assert!(border != background && border != text);
+    let (outer_width, outer_height) = (layout.width + 2, layout.height + 2);
+    let frame = observer.pixels(
+        observer.root,
+        (geometry.x, geometry.y),
+        (outer_width, outer_height),
+    );
+    let (columns, rows) = (usize::from(outer_width), usize::from(outer_height));
+    for (index, &pixel) in frame.iter().enumerate() {
+        let (column, row) = (index % columns, index / columns);
+        let on_border = column == 0 || row == 0 || column == columns - 1 || row == rows - 1;
+        if on_border {
+            assert_eq!(pixel, border, "border pixel at {column},{row}");
+        } else {
+            assert_ne!(pixel, border, "inside pixel at {column},{row}");
+        }
+    }
+}
+
+/// A menu that cannot grab the pointer could not be closed by any click, so it must not
+/// stay on the screen.
+#[test]
+#[ignore = "needs an X server; run scripts/x11-test.sh"]
+fn x11_tray_menu_without_grab_is_not_shown() {
+    use x11rb::protocol::xproto::{
+        BUTTON_PRESS_EVENT, ButtonPressEvent, ConnectionExt as _, EventMask, GrabMode, GrabStatus,
+        KeyButMask,
+    };
+
+    let observer = Observer::new();
+    let manager = TrayManager::start();
+    let session = Session::start("");
+    let icon = manager.docked();
+    manager.embed(icon, false);
+
+    // Another client holds the pointer, so the tray's grab fails.
+    let grab = observer
+        .conn
+        .grab_pointer(
+            false,
+            observer.root,
+            EventMask::BUTTON_PRESS,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+            x11rb::NONE,
+            x11rb::NONE,
+            x11rb::CURRENT_TIME,
+        )
+        .unwrap()
+        .reply()
+        .unwrap();
+    assert_eq!(grab.status, GrabStatus::SUCCESS);
+    // With the pointer grabbed no real click reaches the icon; a sent one does.
+    let middle = i16::try_from(TRAY_SIDE / 2).unwrap();
+    let press = ButtonPressEvent {
+        response_type: BUTTON_PRESS_EVENT,
+        detail: 3,
+        sequence: 0,
+        time: x11rb::CURRENT_TIME,
+        root: observer.root,
+        event: icon,
+        child: x11rb::NONE,
+        root_x: middle,
+        root_y: middle,
+        event_x: middle,
+        event_y: middle,
+        state: KeyButMask::default(),
+        same_screen: true,
+    };
+    observer
+        .conn
+        .send_event(false, icon, EventMask::BUTTON_PRESS, press)
+        .unwrap()
+        .check()
+        .unwrap();
+    // Whatever the tray created for the menu is gone again.
+    let deadline = Instant::now() + QUIET;
+    while Instant::now() < deadline {
+        assert!(
+            observer.menus().is_empty(),
+            "a menu without a grab is shown"
+        );
+        thread::sleep(POLL);
+    }
+    assert_eq!(session.status().as_deref(), Some("inactive"));
+
+    // The tray thread keeps running: once the pointer is free a click opens the menu.
+    observer
+        .conn
+        .ungrab_pointer(x11rb::CURRENT_TIME)
+        .unwrap()
+        .check()
+        .unwrap();
+    click_icon(3);
+    observer.menu();
 }
 
 #[test]

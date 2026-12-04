@@ -73,8 +73,8 @@ Pasted text, original values, and `terms` and `allow` entries leave a Sagiri pro
 
 They never appear in: stderr, the journal, a desktop notification, a tray tooltip, the
 tray menu, a process argument, an environment variable, a file, the control socket, an
-error message, a panic message, `Debug` output, or a network connection. Error messages name files, keys
-and positions, never content.
+error message, a panic message, `Debug` output, or a network connection. Error messages
+name files, keys and positions, never content.
 
 Adversaries: A5, A6.
 
