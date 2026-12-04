@@ -114,6 +114,17 @@ fn canonical(s: &str) -> Vec<u8> {
 }
 
 /// Detects and replaces IBANs.
+///
+/// An IBAN has a country of the IBAN registry, the length of that country and a valid
+/// mod-97 checksum. It is written as one run of letters and digits, or in groups of four
+/// (the last may be shorter) joined by single spaces (ASCII, no-break U+00A0 or narrow
+/// no-break U+202F), all in upper case or all in lower case, and stands between characters
+/// that are not letters or digits.
+///
+/// The replacement keeps the country code, the case and the spaces, replaces the other
+/// characters (a digit with a digit, a letter with a letter) and sets valid check digits.
+/// The canonical form is the IBAN in upper case without spaces, so it gets one replacement
+/// however it is written.
 pub struct IbanRule;
 
 impl Rule for IbanRule {

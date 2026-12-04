@@ -140,6 +140,17 @@ fn avoid_identity(out: &mut [u8], original: &[u8], cc_len: usize) {
 }
 
 /// Detects and replaces international phone numbers.
+///
+/// A number starts with `+` and an assigned country calling code, and has 8 to 15 digits
+/// in groups. Groups are joined by one separator each: a space (ASCII, no-break U+00A0 or
+/// narrow no-break U+202F), `-` or `.`; a group may stand in parentheses, and a `(0)` right
+/// after the country code is a trunk prefix that does not count. A `+` right after a
+/// letter, a digit or another `+` starts no number.
+///
+/// The replacement keeps the country code, the `(0)` and every separator, and replaces
+/// the other digits; the first of them becomes 2 to 9. The canonical form is `+` and the
+/// counted digits, so a number gets one replacement whichever separators it is written
+/// with.
 pub struct PhoneRule;
 
 impl Rule for PhoneRule {

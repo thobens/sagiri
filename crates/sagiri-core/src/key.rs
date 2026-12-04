@@ -1,7 +1,8 @@
 //! The secret key and its key file.
 //!
 //! A [`Key`] is the only secret of Sagiri: every replacement is derived from it. Keep it,
-//! and replacements stay the same across runs and versions; lose it, and they change.
+//! and replacements stay the same across runs and versions as long as its scheme stays
+//! the same; lose it, and they change.
 //!
 //! Every key has a [`Scheme`]: the version of the derivation that turns it into
 //! replacements. The key file records the scheme, so that a key keeps its replacements
@@ -164,6 +165,24 @@ impl Key {
     /// # Errors
     ///
     /// [`KeyError::Random`] if the operating system cannot provide random bytes.
+    ///
+    /// ```
+    /// use sagiri_core::key::{Key, Scheme};
+    /// use sagiri_core::pseudo::Pseudonymizer;
+    ///
+    /// let a = Key::generate()?;
+    /// let b = Key::generate()?;
+    /// assert_eq!(a.scheme(), Scheme::NEWEST);
+    ///
+    /// // Two fresh keys give unrelated values.
+    /// let derive = |k: &Key| {
+    ///     let mut out = [0u8; 16];
+    ///     Pseudonymizer::new(k).stream("doc", b"seed").fill(&mut out);
+    ///     out
+    /// };
+    /// assert_ne!(derive(&a), derive(&b));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn generate() -> Result<Key, KeyError> {
         let mut b = [0u8; KEY_LEN];
         getrandom::fill(&mut b).map_err(KeyError::Random)?;
@@ -210,6 +229,14 @@ impl Key {
     }
 
     /// The scheme the key is used with.
+    ///
+    /// ```
+    /// use sagiri_core::key::{Key, Scheme};
+    ///
+    /// let key = Key::from_bytes(std::array::from_fn(|i| i as u8));
+    /// assert_eq!(key.scheme(), Scheme::V1);
+    /// assert_eq!(key.with_scheme(Scheme::NEWEST).scheme(), Scheme::V2);
+    /// ```
     pub fn scheme(&self) -> Scheme {
         self.scheme
     }

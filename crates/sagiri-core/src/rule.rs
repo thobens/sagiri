@@ -273,7 +273,9 @@ pub trait Rule: Send + Sync {
 
 /// Access to the engine for rules while replacing.
 ///
-/// Handed to [`Rule::replace`]. See the example of [`Rule`] for all three methods.
+/// Handed to [`Rule::replace`]. See the example of [`Rule`] for
+/// [`pseudo`](Self::pseudo), [`nested`](Self::nested) and
+/// [`is_allowed`](Self::is_allowed), and the example of [`scheme`](Self::scheme).
 pub struct Context<'a> {
     pub(crate) engine: &'a Engine,
     pub(crate) depth: u8,

@@ -1,4 +1,4 @@
-//! The config file: allowlist, terms and rule toggles.
+//! The config file: allowlist, terms, rule toggles and session settings.
 //!
 //! Error messages name the file, the key or array index and the position. They never
 //! contain a value from the file.
@@ -43,7 +43,9 @@ pub enum ConfigError {
         line: usize,
         /// Column of the error in characters, counting from 1.
         column: usize,
-        /// What is wrong, naming the key. Never contains a value from the file.
+        /// What is wrong, naming the key. Never contains a value from the file. An unknown
+        /// key is repeated only if it has at most 32 characters, all ASCII letters, digits,
+        /// `_` or `-`.
         detail: String,
     },
     /// An entry in `allow` or `terms` is not usable.
@@ -594,7 +596,20 @@ fn in_network(addr: IpAddr, net: IpAddr, bits: u8) -> bool {
 }
 
 impl Allowlist {
-    /// An allowlist that matches nothing.
+    /// An allowlist that matches nothing, the allowlist of an [`Engine`] until
+    /// [`with_allowlist`](crate::engine::Engine::with_allowlist) replaces it.
+    ///
+    /// [`Engine`]: crate::engine::Engine
+    ///
+    /// ```
+    /// use sagiri_core::config::Allowlist;
+    ///
+    /// let allow = Allowlist::empty();
+    /// assert!(!allow.matches("192.0.2.10"));
+    /// assert!(!allow.matches("www.example.com"));
+    /// assert_eq!(format!("{allow:?}"), format!("{:?}", Allowlist::new(&[])?));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn empty() -> Self {
         Allowlist {
             entries: Vec::new(),

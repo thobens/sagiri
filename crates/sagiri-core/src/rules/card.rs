@@ -160,6 +160,18 @@ fn hyphen_digit_at(b: &[u8], at: usize) -> bool {
 }
 
 /// Detects and replaces payment card numbers.
+///
+/// A number is 13 to 19 digits that pass the Luhn check and have a known brand prefix and
+/// a length valid for the brand. It is written as one run of digits, or in groups (the
+/// first of four digits) joined by one kind of separator throughout: a space (ASCII,
+/// no-break U+00A0 or narrow no-break U+202F) or a hyphen. A number next to a letter or
+/// digit, in a longer hyphenated number, or that looks like the fraction of a decimal
+/// number (`<digit>.` before or `.<digit>` after) is not reported. The same holds for `,`,
+/// except for a run without separators, which counts as a field of a comma-separated line.
+///
+/// The replacement keeps the brand prefix and the separators, replaces the other digits
+/// and sets a valid check digit. The canonical form is the digits alone, so a number gets
+/// the same replacement whichever separators it is written with.
 pub struct PaymentCardRule;
 
 impl Rule for PaymentCardRule {

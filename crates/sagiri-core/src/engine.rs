@@ -71,12 +71,13 @@ impl fmt::Debug for Rendered {
 
 /// Runs a set of rules with one pseudonymizer.
 ///
-/// For the same key, rules and input, an engine gives the same output on every call and
-/// in every future version. Every replacement is free of line breaks, so the output has
-/// the same lines as the input.
+/// For the same key, rules and input, an engine gives the same output on every call and,
+/// under the same scheme, in every future version. Every replacement is free of line
+/// breaks, so the output has the same lines as the input.
 ///
 /// When matches of several rules overlap, the match that starts first wins; of matches
-/// with the same start the longest wins, and of those the one of the earlier rule.
+/// with the same start the longest wins, and of those the one of the earlier rule. Under
+/// [`Scheme::V1`] that is all.
 ///
 /// Under [`Scheme::V2`] terms ([`Kind::Term`]) that overlap each other are first merged
 /// into one term that spans them all, so that no byte of any of them stays. The rule of
@@ -175,6 +176,21 @@ impl Engine {
     ///
     /// Lets code outside a rule call shared mappings that take a context, such as
     /// [`hostname::pseudonymize`](crate::rules::hostname::pseudonymize).
+    ///
+    /// ```
+    /// use sagiri_core::key::{Key, Scheme};
+    /// use sagiri_core::rules::hostname::pseudonymize;
+    /// # use sagiri_core::{engine::Engine, pseudo::Pseudonymizer, rules::default_rules};
+    /// let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);
+    /// let engine = Engine::new(Pseudonymizer::new(&key), default_rules());
+    ///
+    /// let ctx = engine.context();
+    /// assert_eq!(ctx.scheme(), Scheme::V2);
+    /// // A golden vector of the test key under `sagiri/v2`.
+    /// assert_eq!(pseudonymize("git.acme.com", &ctx), "ize.igum.com");
+    /// // The same mapping the engine applies to the name standing alone.
+    /// assert_eq!(engine.obfuscate("git.acme.com"), "ize.igum.com");
+    /// ```
     pub fn context(&self) -> Context<'_> {
         Context {
             engine: self,

@@ -850,8 +850,9 @@ scripts/check.sh
 
 This runs rustfmt, clippy with warnings as errors, and all tests, including the examples in
 the documentation of `sagiri-core`. It also builds that documentation with warnings as errors;
-`cargo doc -p sagiri-core --no-deps --open` shows it. CI runs `scripts/check.sh` on Linux and
-macOS.
+`cargo doc -p sagiri-core --no-deps --open` shows it. The test
+`crates/sagiri-core/tests/doc_examples.rs` fails for a public function of `sagiri-core`
+without an example in its doc comment. CI runs `scripts/check.sh` on Linux and macOS.
 
 Before clippy, `scripts/check.sh` runs `cargo fetch --locked`, which downloads the crates
 of every target named in `Cargo.lock` once, and then `scripts/check-deps.sh`. That script

@@ -6,7 +6,7 @@
 //!
 //! Every function takes a `domain` label that separates the uses of the key: the same input
 //! under two domains gives unrelated outputs. For a fixed key, domain and input the output
-//! is the same on every call and in every future version.
+//! is the same on every call and, under the same scheme, in every future version.
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
@@ -322,6 +322,27 @@ impl DetStream {
     /// # Panics
     ///
     /// When about 2^37 bytes (2^32 blocks of 32 bytes) have been read from one stream.
+    ///
+    /// ```
+    /// use sagiri_core::key::{Key, Scheme};
+    /// use sagiri_core::pseudo::Pseudonymizer;
+    ///
+    /// let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(Scheme::V2);
+    /// let p = Pseudonymizer::new(&key);
+    ///
+    /// let mut s = p.stream("ip", b"192.0.2.1");
+    /// let (mut head, mut rest) = ([0u8; 4], [0u8; 12]);
+    /// s.fill(&mut head);
+    /// s.fill(&mut rest);
+    /// // The start of a golden vector of the test key under `sagiri/v2`.
+    /// assert_eq!(head, [0x2c, 0x0d, 0x24, 0x6d]);
+    ///
+    /// // Two reads give the bytes that one read of their total length gives.
+    /// let mut whole = [0u8; 16];
+    /// p.stream("ip", b"192.0.2.1").fill(&mut whole);
+    /// assert_eq!(whole[..4], head);
+    /// assert_eq!(whole[4..], rest);
+    /// ```
     pub fn fill(&mut self, buf: &mut [u8]) {
         let mut done = 0;
         while done < buf.len() {
@@ -344,6 +365,17 @@ impl DetStream {
     /// # Panics
     ///
     /// When the stream is exhausted; see [`fill`](Self::fill).
+    ///
+    /// ```
+    /// # use sagiri_core::{key::Key, pseudo::Pseudonymizer};
+    /// # let p = Pseudonymizer::new(&Key::from_bytes(std::array::from_fn(|i| i as u8)));
+    /// let mut bytes = [0u8; 16];
+    /// p.stream("doc", b"seed").fill(&mut bytes);
+    ///
+    /// let mut s = p.stream("doc", b"seed");
+    /// assert_eq!(s.next_u64().to_be_bytes(), bytes[..8]);
+    /// assert_eq!(s.next_u64().to_be_bytes(), bytes[8..]);
+    /// ```
     pub fn next_u64(&mut self) -> u64 {
         let mut b = [0u8; 8];
         self.fill(&mut b);

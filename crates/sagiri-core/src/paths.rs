@@ -1,8 +1,12 @@
-//! XDG base directory resolution. This is the only module that reads path variables.
+//! XDG base directory resolution. This is the only module that reads the process
+//! environment.
 //!
 //! Each directory has two functions: one that reads the process environment, and a
 //! `*_with` variant that takes an [`EnvLookup`] instead, for tests and for callers that
 //! keep their own environment. The functions only compute paths; they create nothing.
+//! [`key::resolve_path`](crate::key::resolve_path) and
+//! [`config::resolve_path`](crate::config::resolve_path) look up their variables through
+//! such a lookup as well.
 
 use std::ffi::OsString;
 use std::path::PathBuf;

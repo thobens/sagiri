@@ -478,8 +478,17 @@ fn dashed_address(label: &str) -> Option<(Range<usize>, [u8; 4])> {
 ///
 /// Reports a name of at least two labels with a known suffix (see [`has_known_suffix`])
 /// and replaces it with [`pseudonymize`]. Names that are common in code, such as
-/// `std.io`, and names whose last label is also a common file extension or identifier,
-/// such as `.rs` or `.py`, are left alone.
+/// `std.io`, reserved names such as `example.com`, and names whose last label is also a
+/// common file extension or identifier, such as `.rs` or `.py`, are left alone. Under
+/// `sagiri/v2` a name under such a last label is reported after all when its public
+/// suffix is a wildcard entry with at least two labels and the label the `*` matches
+/// holds a `-` or a digit (`ec2-198-51-100-7.run.app`).
+///
+/// A file-name tail after a name is not part of the range: a file extension, a number
+/// after one, a word such as `access` before one (`acme.com.access.log`), or a `-` and a
+/// number, date, extension or such a word (`acme.com-2024-01-01`). A name that remains
+/// after a tail is cut needs a suffix in the public suffix list. A percent escape or one
+/// of the escapes `\n`, `\t` and `\r` directly before a name is a boundary.
 ///
 /// For a key under `sagiri/v2` a label other than the last may hold `_` (see
 /// [`Rule::detect_for`]); [`Rule::detect`] is the detection of `sagiri/v1`, where a name

@@ -23,6 +23,29 @@ static SCHEME_AT_START: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+.\-]*://").expect("regex"));
 
 /// Detects and replaces URLs with a `scheme://` prefix.
+///
+/// A URL ends at whitespace or at one of `<`, `>`, `"` and `` ` ``; trailing punctuation
+/// and unmatched closing brackets are not part of it. A URL right after a letter or digit
+/// is not reported. Its host and port end before the first `,`, `;` or `|` in them, a field
+/// separator (userinfo before the last `@` may hold these), and a URL whose host is then
+/// empty is not reported. Of the field after such a cut, up to the next separator, the
+/// query values are reported as well: each run of letters and digits in a value after a
+/// `?` (and before a `#`) on its own, replaced as a query value is.
+///
+/// The scheme, the port, the keys of the query and the separators are kept. The other parts
+/// are replaced:
+///
+/// - userinfo with pseudo-text of the same shape, percent escapes kept;
+/// - the host with [`hostname::pseudonymize`], so it gets the replacement of the same
+///   name standing alone and keeps what that keeps, which depends on the scheme of the
+///   key. An IP address as host, also an IPv6 address without brackets, is replaced as
+///   the address, and a host longer than any DNS name gets pseudo-text as a whole;
+/// - path and fragment only where another rule finds a value in them;
+/// - each query value: the values other rules find in it are replaced, an allowed value
+///   is kept, and anything else gets pseudo-text of the same shape, percent escapes kept.
+///   A query part without `=` changes only where another rule finds a value in it.
+///
+/// The parts go through [`Context::nested`], so the rule [nests](Rule::nests).
 pub struct UrlRule;
 
 /// Length of `url` after trimming trailing punctuation and unmatched closing brackets.

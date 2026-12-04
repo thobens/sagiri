@@ -177,7 +177,8 @@ fn v4_is_public(v: u32) -> bool {
 /// link-local `169.254/16`, the shared `100.64/10`, and all other public addresses.
 /// Never replaced are `0/8`, `127/8`, `224/4` and `240/4`. Two distinct addresses never
 /// get the same replacement. This is the mapping of [`Ipv4Rule`]; a URL with an address
-/// as host uses it as well.
+/// as host uses it as well, and under `sagiri/v2` an address written inside a hostname
+/// (see [`hostname::pseudonymize`](super::hostname::pseudonymize)).
 ///
 /// ```
 /// use sagiri_core::rules::ip::pseudonymize_v4;

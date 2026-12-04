@@ -192,6 +192,14 @@ fn is_domain(domain: &str, shortened: bool) -> bool {
 
 /// Detects and replaces email addresses.
 ///
+/// The domain has at least two labels and a known suffix (see
+/// [`has_known_suffix`](hostname::has_known_suffix)). A file-name tail after it is not part
+/// of the range, as for [`HostnameRule`](hostname::HostnameRule): `jane@acme.com.csv`
+/// reports `jane@acme.com`. One of the escapes `\n`, `\t` and `\r` directly before the
+/// local part is a boundary. The local part gets pseudo-text of the same shape, seeded by
+/// the whole address in lower case, and the domain gets [`hostname::pseudonymize`], the
+/// replacement of the same name standing alone.
+///
 /// The separator is `@` or its percent escape `%40`. The replacement keeps the separator
 /// as written; the canonical form has `@`, so both spellings of an address get one
 /// replacement, and an exact allow entry for the address keeps both (see
