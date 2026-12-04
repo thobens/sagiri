@@ -1,7 +1,7 @@
 ---
 id: "0089"
 title: Bring the `sagiri-core` documentation up to date and test its examples
-status: todo
+status: done
 depends_on: ["0037", "0080"]
 ---
 
