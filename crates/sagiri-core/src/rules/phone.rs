@@ -142,9 +142,10 @@ fn avoid_identity(out: &mut [u8], original: &[u8], cc_len: usize) {
 /// Detects and replaces international phone numbers.
 ///
 /// A number starts with `+` and an assigned country calling code, and has 8 to 15 digits
-/// in groups. Groups are joined by one separator each: a space (ASCII, no-break U+00A0 or
-/// narrow no-break U+202F), `-` or `.`; a group may stand in parentheses, and a `(0)` right
-/// after the country code is a trunk prefix that does not count. A `+` right after a
+/// in groups. Between two groups stands at most one separator: a space (ASCII, no-break
+/// U+00A0 or narrow no-break U+202F), `-` or `.`. A group may stand in parentheses, which
+/// need no separator next to them (`+1 (415)555-0132`), and a `(0)` right after the
+/// country code is a trunk prefix that does not count. A `+` right after a
 /// letter, a digit or another `+` starts no number.
 ///
 /// The replacement keeps the country code, the `(0)` and every separator, and replaces

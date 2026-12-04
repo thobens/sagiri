@@ -3,11 +3,11 @@
 //! The crate finds sensitive values in a text (IP addresses, URLs, hostnames, email
 //! addresses, payment card numbers, IBANs, phone numbers and user-defined terms) and
 //! replaces each with a realistic-looking fake value derived from a secret key. The same
-//! key and the same original always give the same replacement under the same scheme, in
-//! every future version of this crate (see [Schemes](#schemes)). Nothing about the
-//! originals is stored, and replacements cannot be reversed without the key. Whoever has
-//! the key can recompute them, and for small value spaces such as IPv4 addresses can find
-//! the original by trying every value.
+//! key and original give the same replacement under one scheme in every future version
+//! of this crate (see [Schemes](#schemes)). Nothing about the originals is stored, and
+//! replacements cannot be reversed without the key. Whoever has the key can recompute
+//! them, and for small value spaces such as IPv4 addresses can find the original by
+//! trying every value.
 //!
 //! This crate holds no terminal I/O. It never writes pasted text anywhere.
 //!
@@ -30,9 +30,9 @@
 //! A [`Scheme`](key::Scheme) is the version of the derivation that turns a key into
 //! replacements: `sagiri/v1` or `sagiri/v2`. Every key has one, and its label begins every
 //! derivation, so the same key gives unrelated replacements under two schemes. The
-//! stability contract holds per scheme: under one scheme, the same key and original give
-//! the same replacement in every future version. A newer scheme may also detect and
-//! replace differently; the comment of an item says where the two schemes differ.
+//! stability contract holds per scheme: the same key and original give the same
+//! replacement under one scheme in every future version. A newer scheme may also detect
+//! and replace differently; the comment of an item says where the two schemes differ.
 //!
 //! One exception holds under every scheme: the crate follows the public suffix list, and
 //! an update of the list can change whether a bare name is detected and where the kept

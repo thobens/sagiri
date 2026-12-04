@@ -193,12 +193,32 @@ pub trait Rule: Send + Sync {
     /// The kind of value this rule finds. Reported in every [`Finding`] of the rule.
     ///
     /// [`Finding`]: crate::engine::Finding
+    ///
+    /// ```
+    /// use sagiri_core::rule::{Kind, Rule};
+    /// use sagiri_core::rules::default_rules;
+    /// use sagiri_core::rules::ip::Ipv4Rule;
+    ///
+    /// assert_eq!(Ipv4Rule.kind(), Kind::Ipv4);
+    /// assert!(default_rules().iter().any(|r| r.kind() == Kind::Phone));
+    /// ```
     fn kind(&self) -> Kind;
     /// Byte ranges in `text` that this rule wants to replace. Already validated.
     ///
     /// Report only values the rule is sure about: a false positive mangles the user's
     /// text. Ranges may overlap and come in any order. The engine ignores a range that is
     /// empty, out of bounds, not on character boundaries or contains a line break.
+    ///
+    /// ```
+    /// use sagiri_core::rule::Rule;
+    /// use sagiri_core::rules::ip::Ipv4Rule;
+    ///
+    /// let text = "ping 192.0.2.10 and 127.0.0.1";
+    /// let found = Ipv4Rule.detect(text);
+    /// // A loopback address is never replaced, so the rule does not report it.
+    /// assert_eq!(found, vec![5..15]);
+    /// assert_eq!(&text[found[0].clone()], "192.0.2.10");
+    /// ```
     fn detect(&self, text: &str) -> Vec<Range<usize>>;
     /// Byte ranges in `text` that this rule wants to replace for a key of `scheme`. The
     /// [`Engine`] calls this method, with the scheme of its key; the default is
@@ -256,6 +276,21 @@ pub trait Rule: Send + Sync {
     /// `original` is the text of one range from [`detect_for`](Self::detect_for). The same
     /// `original` and key must always give the same result. A result equal to `original`
     /// keeps the value; a result with a line break is discarded and the value is kept.
+    ///
+    /// ```
+    /// use sagiri_core::rule::Rule;
+    /// use sagiri_core::rules::ip::Ipv4Rule;
+    /// # use sagiri_core::{engine::Engine, key::Key, pseudo::Pseudonymizer};
+    /// # let key = Key::from_bytes(std::array::from_fn(|i| i as u8));
+    /// let engine = Engine::new(Pseudonymizer::new(&key), vec![Box::new(Ipv4Rule)]);
+    ///
+    /// let fake = Ipv4Rule.replace("192.0.2.10", &engine.context());
+    /// assert_ne!(fake, "192.0.2.10");
+    /// // What the engine puts in place of the value.
+    /// assert_eq!(engine.obfuscate("192.0.2.10"), fake);
+    /// // Leading zeros are read as decimal: the same address, the same replacement.
+    /// assert_eq!(Ipv4Rule.replace("192.0.2.010", &engine.context()), fake);
+    /// ```
     fn replace(&self, original: &str, ctx: &Context<'_>) -> String;
     /// True if this rule must not run past the nesting limit. The default is `false`.
     ///
@@ -266,6 +301,15 @@ pub trait Rule: Send + Sync {
     /// would keep values in the clear. A rule that never calls `nested`, or that replaces
     /// a fragment `nested` left unchanged, as the example of [`Rule`] does, keeps the
     /// default and still runs at the limit.
+    ///
+    /// ```
+    /// use sagiri_core::rule::Rule;
+    /// use sagiri_core::rules::{ip::Ipv4Rule, url::UrlRule};
+    ///
+    /// // The URL rule replaces the parts of a URL through `nested`.
+    /// assert!(UrlRule.nests());
+    /// assert!(!Ipv4Rule.nests());
+    /// ```
     fn nests(&self) -> bool {
         false
     }
