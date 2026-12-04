@@ -114,7 +114,9 @@ ifneq ($(XINITRCDIR_DIR),)
 	install -m 755 '$(XSESSION_SRC)' '$(XSESSION_FILE)'
 endif
 ifeq ($(DESTDIR),)
+	@echo 'Load the installed unit with: systemctl --user daemon-reload'
 	@echo 'Enable the unit with: systemctl --user enable --now sagiri-session.service'
+	@echo 'If it is already running, restart it with: systemctl --user restart sagiri-session.service'
 endif
 endif
 

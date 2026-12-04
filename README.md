@@ -686,6 +686,12 @@ systemctl --user enable --now sagiri-session.service
 
 `systemctl --user disable --now sagiri-session.service` stops and disables it again.
 
+After `make install`, `systemctl --user daemon-reload` loads the new or changed unit, and
+`systemctl --user restart sagiri-session.service` replaces a session process that is
+already running. Until the reload, systemd keeps the unit it loaded before, which can be the
+one of the Arch package in `/usr/lib/systemd/user` with `ExecStart=/usr/bin/sagiri-session`.
+`make install` prints these commands.
+
 - The unit is started by `graphical-session.target`. In an X session that never reaches
   that target (plain i3 started from a display manager, for example) the fragment
   `/etc/X11/xinit/xinitrc.d/90-sagiri-session.sh` starts it; the display manager or
