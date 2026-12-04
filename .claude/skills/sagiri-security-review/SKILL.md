@@ -133,12 +133,17 @@ S=.claude/skills/sagiri-security-review/scripts
 $S/sinks.sh [--path rules/ip.rs] [category...]   # where data can get out or a process can stop
 $S/probe.sh [file]                               # run fictional text through the filter
 $S/probe.sh --corpus --kept                      # realistic paste formats that come out unchanged
+$S/probe.sh --scheme v1 --corpus --kept          # the same for a key without a scheme line
 ```
 
 `--help` on either lists the options. `scripts/corpus.txt` holds realistic formats per
-kind: tool output, log lines, connection strings, headers. Run it in every review that
-touches a rule or the engine, and compare with a run on `master` when reviewing a change:
-a line that was `changed` there and is `kept` now is a regression.
+kind: tool output, log lines, connection strings, headers, and values inside values of
+another kind or inside an encoding. Run it in every review that touches a rule or the
+engine, and compare with a run on `master` when reviewing a change: a line that was
+`changed` there and is `kept` now is a regression. `probe.sh` uses the newest scheme,
+`sagiri/v2`, unless `--scheme v1` is given. Run the corpus under both schemes: users with
+an older key still have `sagiri/v1`, and several rules behave differently under the two.
+A probe quoted in the report names its scheme.
 
 For a full review the three passes are independent and each reads a lot of code. If the
 Agent tool is available, run one `general-purpose` subagent per pass in parallel. Give

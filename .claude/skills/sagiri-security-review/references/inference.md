@@ -252,8 +252,8 @@ on the clipboard (G6). In the TUI and the filter it is only a nuisance.
 
 ## Probing
 
-`scripts/probe.sh` runs text through the real filter with the published test key and an
-empty or given config, isolated from the user's key, config and clipboard. It prints each
+`scripts/probe.sh` runs text through the real filter with the published test key under
+`sagiri/v2` (or `sagiri/v1` with `--scheme v1`) and an empty or given config, isolated from the user's key, config and clipboard. It prints each
 line as `kept` or `changed`, so a miss is visible at a glance. `--only <kind>` switches
 the other rules off and shows which rule is responsible for a replacement; `--kept` and
 `--summary` shorten the output of a large probe.
@@ -281,8 +281,8 @@ Rules for probes:
   published test card numbers. Names under `example.com`,
   `.test` or `.invalid` are kept by design and therefore useless for a hostname probe.
 - One line per case, and one idea per line, so that `kept` means one thing.
-- A probe that shows a problem goes into the report with its exact input and output. With
-  the test key anyone can reproduce it.
+- A probe that shows a problem goes into the report with its exact input, its output and
+  the scheme it ran under. With the test key anyone can reproduce it.
 - For experiments below the binary (counting collisions, timing a primitive, trying every
   value of a small permutation), write a throwaway test in a scratch directory outside the
   repository, with a `Cargo.toml` that depends on `sagiri-core` by path. Do not add files

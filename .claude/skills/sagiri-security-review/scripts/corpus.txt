@@ -6,6 +6,17 @@
 # real suffixes, published test card numbers, example IBANs from the registry, phone
 # numbers from ranges reserved for fiction.
 #
+# The sections per kind hold the formats of the tools that print that kind. The section
+# "Values inside values" holds one value of a kind inside a value of another kind or inside
+# an encoding: there the rule that wins the overlap decides what the inner value keeps,
+# so read every `changed` line of that section in full. A line taken from a finding of an
+# earlier review names its ticket at the end of the section heading; a line that shows a
+# limit the README states, or an open point of guarantees.md, says so in the heading.
+# Such a line is expected to stay `kept` or partly kept until the limit changes.
+#
+# Some lines contain a no-break space (U+00A0) or a narrow no-break space (U+202F). Pipe
+# the probe output through `cat -A` to see them.
+#
 # Lines starting with # are removed before the run. Add a format when a review finds one
 # that is missing; never add text copied from a real system.
 #
@@ -13,6 +24,7 @@
 64 bytes from 192.0.2.10: icmp_seq=1 ttl=57 time=11.3 ms
 ssh: connect to host 192.0.2.10 port 22: Connection refused
 IP 192.0.2.10.443 > 198.51.100.7.51514: Flags [S], seq 1, win 64240
+tcp4       0      0 10.20.30.40.22         *.*    LISTEN
 tcp   LISTEN 0      128    10.20.30.40:5432      0.0.0.0:*
     inet 10.20.30.40/24 brd 10.20.30.255 scope global eth0
 default via 192.168.17.1 dev eth0 proto dhcp metric 100
@@ -23,36 +35,48 @@ Nmap scan report for 172.16.5.9
 192.168.17.23   db01 db01.internal
 # --- IPv4: glued to something
 DB_HOST=10.20.30.40
-HOST_10.20.30.40
 mysql -h10.20.30.40 -uroot
-{"msg":"upstream timed out\n10.20.30.40 did not answer"}
 {"client":"198.51.100.7","status":502}
-backup_10.20.30.40.tar.gz
 X-Forwarded-For: 203.0.113.77, 10.20.30.40
 <address>192.0.2.10</address>
+# --- IPv4: limits the README states (underscore before, letters of another script around)
+HOST_10.20.30.40
+backup_10.20.30.40.tar.gz
 服务器10.20.30.40无法连接
 # --- IPv6
 connect to 2001:db8:42::17: Connection refused
+64 bytes from 2001:db8:42::17: icmp_seq=1 ttl=57 time=11.3 ms
     inet6 2001:db8:42::17/64 scope global
     inet6 fe80::a1b2:c3ff:fed4:e5f6/64 scope link
 http://[2001:db8:42::17]:8080/status
 IP6 2001:db8:42::17.443 > 2001:db8:42::99.51234: Flags [S]
 X509v3 Subject Alternative Name: IP Address:2001:DB8:42:0:0:0:0:17
 listen [fd12:3456:789a::1]:53
+tcp   ESTAB  0      0      [::ffff:10.20.30.40]:5432   [::ffff:198.51.100.7]:51514
+# --- IPv6: open point of guarantees.md (a label that ends in digits)
+ens192:2001:db8:42::17
 # --- Hostnames
 Connecting to build.acme-corp.com (build.acme-corp.com)|192.0.2.10|:443... connected.
 curl: (6) Could not resolve host: vault.acme-corp.internal
 build.acme-corp.com.	300	IN	A	192.0.2.10
 ;; ANSWER SECTION: mail.acme-corp.co.uk. 3600 IN MX 10 mx1.acme-corp.co.uk.
+_ldap._tcp.acme-corp.com. 600 IN SRV 0 100 389 dc01.acme-corp.com.
 X509v3 Subject Alternative Name: DNS:api.acme-corp.com, DNS:*.acme-corp.com
 Host: api.acme-corp.io
-server_name staging.acme-corp.dev;
-kubectl get pods -n payments --context prod.acme-corp.cloud
 \\fileserver.acme-corp.lan\projects\falcon
 registry.acme-corp.com:5000/team/billing:1.4.2
 Received: from mx1.acme-corp.com (mx1.acme-corp.com [192.0.2.25]) by mail.partner-firm.net
-ip-10-20-30-40.eu-central-1.compute.internal
 SERVER=db01.acme-corp.corp;PORT=1433
+my_build.acme-corp.com
+# --- Hostnames: in file names (0049)
+/etc/letsencrypt/live/build.acme-corp.com-0001/fullchain.pem
+/var/log/nginx/build.acme-corp.com-access.log
+/var/log/nginx/build.acme-corp.com.access.log
+build.acme-corp.com.log.1
+build.acme-corp.com.csv
+# --- Hostnames: limits the README states (ambiguous top-level domain)
+server_name staging.acme-corp.dev;
+kubectl get pods -n payments --context prod.acme-corp.cloud
 # --- URLs and connection strings
 https://deploy:hunter2@build.acme-corp.com:8443/jobs/falcon?token=abc123#top
 postgres://billing:s3cretpw@db01.acme-corp.internal:5432/invoices
@@ -65,6 +89,23 @@ origin	https://git.acme-corp.com/platform/billing.git (fetch)
 redirect_uri=https%3A%2F%2Flogin.acme-corp.com%2Fcallback
 s3://acme-corp-backups/db/2026-03-12.sql.gz
 ldap://dc01.acme-corp.local:389/dc=acme-corp,dc=local
+http://billing.payments.svc.cluster.local:8080/metrics
+# --- URLs: host without a known suffix (0052)
+http://payments.acme-prod:8080/health
+http://jenkins.office.acme/job/1
+# --- URLs: in a CSV or ;-separated export (0044, 0073)
+Acme AG,https://www.acme-corp.com,+44 20 7946 0958,info@acme-corp.com
+https://www.acme-corp.com,4111111111111111
+https://www.acme-corp.com;DE89370400440532013000
+https://www.acme-corp.com,10.20.30.40
+https://www.acme-corp.com|jane.doe@acme-corp.com
+https://www.acme-corp.com;git.acme-corp.com/reset?token=s3cretvalue
+https://www.acme-corp.com,reset?token=s3cretvalue
+https://www.acme-corp.com;/reset?token=s3cretvalue
+# --- URLs: open point of guarantees.md (field separator before an @ in the authority)
+https://www.acme-corp.com,info@acme-corp.com
+# --- URLs: limit the README states (a value after the path is part of the path)
+https://www.acme-corp.com/x,4111 1111 1111 1111
 # --- Email addresses
 From: "Jane Doe" <jane.doe@acme-corp.com>
 mailto:jane.doe@acme-corp.com?subject=Invoice
@@ -73,18 +114,30 @@ user=jane.doe@acme-corp.com
 "email":"jane.doe+billing@acme-corp.co.uk",
 jane.doe@acme-corp.com;john.roe@acme-corp.com
 Reviewed-by: jane_doe@acme-corp.dev
+RCPT TO:<jane.doe@acme-corp.com> from [192.0.2.25]
+# --- Email addresses: with a file-name tail (0049)
+jane.doe@acme-corp.com.csv
+jane.doe@acme-corp.com-old
 # --- Payment cards
 card 4111 1111 1111 1111 exp 12/29
 card=4111111111111111&cvv=123
 5555-5555-5555-4444
 "pan":"5555555555554444"
 Amex 3782 822463 10005
+# --- Payment cards: in a CSV line (0047)
+1001,4111111111111111,12/26
+4111111111111111,123
+amount 12.50,4111111111111111
+1001;4111111111111111;123
+# --- Payment cards: limits the README states (dots between groups, a group of digits after)
 VISA ************1111 charged, full number 4111.1111.1111.1111
+4111 1111 1111 1111 123
 # --- IBANs
 IBAN: DE89 3704 0044 0532 0130 00
 iban=DE89370400440532013000
 GB82 WEST 1234 5698 7654 32
 Zahlung an CH93 0076 2011 6238 5295 7, Verwendungszweck 4711
+# --- IBANs: limit the README states (- between groups)
 IBAN DE89-3704-0044-0532-0130-00
 # --- Phone numbers
 Call +1 202 555 0143 after 9
@@ -94,4 +147,57 @@ tel:+12025550143
 +49 30 23125 123
 Mobile: +1 (202) 555-0143 ext. 12
 whatsapp://send?phone=12025550143
+# --- Phone numbers: limit the README states (00 instead of +)
 phone: 0049 30 23125 123
+# --- Numbers with a no-break space or a narrow no-break space between groups (0055)
+Tel. +44 20 7946 0958
+Karte 4111 1111 1111 1111
+IBAN DE89 3704 0044 0532 0130 00
+Tel. +44 20 7946 0958
+# --- Values inside values: an IPv4 address inside a hostname (0070, 0076, 0078)
+10.20.30.40.nip.io
+40.30.20.10.in-addr.arpa
+ip-10-20-30-40.eu-central-1.compute.internal
+ip_10-20-30-40.ec2.internal
+ec2-198-51-100-7.compute-1.amazonaws.com
+198.51.100.7.compute-1.amazonaws.com
+ec2-198-51-100-7.run.app
+https://10-20-30-40.acme-corp.com/health
+# --- Values inside values: in the path or the fragment of a URL
+https://proxy.acme-corp.com/fetch/build.acme-corp.com/status
+https://crm.acme-corp.com/contacts/jane.doe@acme-corp.com/edit
+https://grafana.acme-corp.com/d/hosts?var-host=10.20.30.40#10.20.30.41
+https://monitor.acme-corp.com/hosts/2001:db8:42::17/graph
+https://build.acme-corp.com/#/redirect/https://git.acme-corp.com/platform
+# --- Values inside values: in a query value (0045, 0053)
+https://build.acme-corp.com/?host=10.20.30.40&port=5432
+https://build.acme-corp.com/?email=jane.doe%40acme-corp.com
+https://build.acme-corp.com/unsubscribe?jane.doe@acme-corp.com
+http://localhost:8080/?10.20.30.40
+http://localhost/x?+12025550143
+https://shop.acme-corp.com/pay?pan=4111111111111111&exp=1229
+https://bank.acme-corp.com/transfer?iban=DE89370400440532013000
+https://login.acme-corp.com/?return=https://intranet.acme-corp.com/hr/?id=10.20.30.40
+https://a.acme-corp.com/?next=https://b.acme-corp.com/?next=https://c.acme-corp.com/?token=abc123
+# --- Values inside values: in a query value, limit (the rest of a partly replaced value stays; %2B before a phone number)
+https://build.acme-corp.com/?dsn=admin:hunter2@10.20.30.40:5432
+https://crm.acme-corp.com/call?to=%2B12025550143
+# --- Values inside values: in the authority of a URL
+ftp://jane.doe%40acme-corp.com:s3cretpw@files.acme-corp.com/upload
+postgres://billing:s3cretpw@10.20.30.40:5432/invoices
+http://2001:db8:42::17/x
+https://[::ffff:10.20.30.40]:8443/
+jane.doe@[10.20.30.40]
+# --- Values inside values: in HTML and Markdown
+<a href="mailto:jane.doe@acme-corp.com?cc=john.roe@acme-corp.com">Jane</a>
+[https://build.acme-corp.com](https://build.acme-corp.com/jobs/falcon)
+<img src="https://cdn.acme-corp.com/u/jane.doe@acme-corp.com/avatar.png">
+# --- Values inside encodings: percent, JSON escapes, double encoding
+jane.doe%40acme-corp.com
+path=%2F10.20.30.40%2Fbackup
+{"msg":"upstream timed out\n10.20.30.40 did not answer"}
+"stdout":"10.20.30.40 web01\n10.20.30.41 web02\n"
+"hosts":"build.acme-corp.com\ngit.acme-corp.com\n"
+{"url":"https:\/\/build.acme-corp.com\/jobs?token=abc123"}
+redirect_uri=https%253A%252F%252Flogin.acme-corp.com%252Fcallback
+jane.doe&#64;acme-corp.com
