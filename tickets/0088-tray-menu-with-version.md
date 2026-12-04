@@ -1,7 +1,7 @@
 ---
 id: "0088"
 title: Menu on the tray icon that shows the version
-status: todo
+status: done
 depends_on: ["0039"]
 ---
 

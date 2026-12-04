@@ -1,6 +1,7 @@
 //! The tray icon on X11: a thread that embeds a small window in the system tray
 //! (freedesktop System Tray Protocol, which builds on XEmbed), draws the state of the
-//! session into it and reports a click with button 1 as `Event::Toggle`.
+//! session into it and reports a click with button 1 as `Event::Toggle`. A click with
+//! button 3 opens a menu that shows the version; the next press anywhere closes it.
 //!
 //! Without a tray manager the thread waits for one, and it docks again when the manager
 //! is replaced. It has its own connection and never reads or writes a selection. When
@@ -15,9 +16,10 @@ use x11rb::connection::Connection;
 use x11rb::errors::{ConnectionError, ReplyError, ReplyOrIdError};
 use x11rb::protocol::Event as XEvent;
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, BackPixmap, ChangeGCAux, ChangeWindowAttributesAux, ClientMessageEvent,
-    Colormap, ColormapAlloc, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, Gcontext,
-    PropMode, Rectangle, Screen, Visualid, Visualtype, Window, WindowClass,
+    Atom, AtomEnum, BackPixmap, ButtonPressEvent, ChangeGCAux, ChangeWindowAttributesAux, Char2b,
+    ClientMessageEvent, Colormap, ColormapAlloc, ConfigureWindowAux, ConnectionExt as _,
+    CreateGCAux, CreateWindowAux, EventMask, Font, Gcontext, GrabMode, GrabStatus, PropMode,
+    Rectangle, Screen, StackMode, Visualid, Visualtype, Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -31,6 +33,12 @@ const INITIAL_SIDE: u16 = 24;
 
 /// The mouse button that toggles the session.
 const TOGGLE_BUTTON: u8 = 1;
+
+/// The mouse button that opens the menu.
+const MENU_BUTTON: u8 = 3;
+
+/// The border of the menu, in pixels.
+const MENU_BORDER_WIDTH: u16 = 1;
 
 /// The window name and the instance and class names of the icon window.
 const NAME: &[u8] = b"Sagiri";
@@ -47,6 +55,8 @@ struct Atoms {
     xembed_info: Atom,
     net_wm_name: Atom,
     utf8_string: Atom,
+    net_wm_window_type: Atom,
+    popup_menu: Atom,
     /// The type of the message that the waker of `TrayState` sends.
     wake: Atom,
 }
@@ -69,6 +79,8 @@ impl Atoms {
             xembed_info: atom("_XEMBED_INFO")?,
             net_wm_name: atom("_NET_WM_NAME")?,
             utf8_string: atom("UTF8_STRING")?,
+            net_wm_window_type: atom("_NET_WM_WINDOW_TYPE")?,
+            popup_menu: atom("_NET_WM_WINDOW_TYPE_POPUP_MENU")?,
             wake: atom("_SAGIRI_TRAY_WAKE")?,
         })
     }
@@ -142,6 +154,8 @@ pub fn start(display: &str, events: Sender<Event>, state: Arc<TrayState>) -> any
             screen,
             root,
             dock: None,
+            style: None,
+            menu: None,
         }
         .run();
     });
@@ -189,6 +203,26 @@ struct Dock {
     active: u32,
 }
 
+/// What every menu is drawn with. It lives as long as the thread.
+struct MenuStyle {
+    font: Font,
+    /// For windows of the root depth: the font, `MENU_TEXT` on `MENU_BACKGROUND`.
+    gc: Gcontext,
+    background: u32,
+    border: u32,
+}
+
+/// The open menu.
+struct Menu {
+    window: Window,
+    /// The text of every entry, one byte per character.
+    texts: Vec<Vec<u8>>,
+    layout: tray::MenuLayout,
+}
+
+/// The texts of the entries of a menu, one byte per character, and its layout.
+type Measured = (Vec<Vec<u8>>, tray::MenuLayout);
+
 /// The state of the tray thread.
 struct Tray<'a> {
     conn: &'a RustConnection,
@@ -198,10 +232,18 @@ struct Tray<'a> {
     screen: usize,
     root: Window,
     dock: Option<Dock>,
+    /// `None` if the font of the menu cannot be opened: then there is no menu.
+    style: Option<MenuStyle>,
+    /// At most one menu is open.
+    menu: Option<Menu>,
 }
 
 impl Tray<'_> {
     fn run(mut self) {
+        match self.menu_style() {
+            Ok(style) => self.style = style,
+            Err(Stop) => return,
+        }
         if self.find_manager(None).is_err() {
             return;
         }
@@ -217,6 +259,12 @@ impl Tray<'_> {
 
     fn handle(&mut self, event: XEvent) -> Result<(), Stop> {
         match event {
+            // While the menu is open every press closes it and does nothing else. With the
+            // grab they all arrive on the menu window, wherever they happen.
+            XEvent::ButtonPress(_) if self.menu.is_some() => self.close_menu(),
+            XEvent::Expose(expose) if self.is_menu(expose.window) && expose.count == 0 => {
+                self.draw_menu()
+            }
             XEvent::ClientMessage(message) if message.format == 32 => {
                 if message.type_ == self.atoms.wake {
                     self.draw()
@@ -246,6 +294,11 @@ impl Tray<'_> {
             {
                 self.events.send(Event::Toggle).map_err(|_| Stop)
             }
+            XEvent::ButtonPress(press)
+                if self.is_icon(press.event) && press.detail == MENU_BUTTON =>
+            {
+                self.open_menu(&press)
+            }
             // The manager let go of the window without destroying it.
             XEvent::ReparentNotify(reparent)
                 if self.is_icon(reparent.window) && reparent.parent == self.root =>
@@ -269,6 +322,221 @@ impl Tray<'_> {
 
     fn is_icon(&self, window: Window) -> bool {
         self.dock.as_ref().is_some_and(|dock| dock.window == window)
+    }
+
+    fn is_menu(&self, window: Window) -> bool {
+        self.menu.as_ref().is_some_and(|menu| menu.window == window)
+    }
+
+    /// Opens the font of the menu and makes what draws with it. `None`, after one warning
+    /// on standard error, if the X server has no such font.
+    fn menu_style(&self) -> Result<Option<MenuStyle>, Stop> {
+        let conn = self.conn;
+        let colors = conn.setup().roots[self.screen].default_colormap;
+        let font = conn.generate_id().map_err(stop)?;
+        match conn.open_font(font, tray::MENU_FONT.as_bytes())?.check() {
+            Ok(()) => {}
+            Err(ReplyError::X11Error(_)) => {
+                eprintln!("{}", tray::menu_warning());
+                return Ok(None);
+            }
+            Err(ReplyError::ConnectionError(_)) => return Err(Stop),
+        }
+        let background = self.pixel(colors, tray::MENU_BACKGROUND)?;
+        let text = self.pixel(colors, tray::MENU_TEXT)?;
+        let border = self.pixel(colors, tray::MENU_BORDER)?;
+        let gc = conn.generate_id().map_err(stop)?;
+        conn.create_gc(
+            gc,
+            self.root,
+            &CreateGCAux::new()
+                .font(font)
+                .foreground(text)
+                .background(background)
+                .graphics_exposures(0),
+        )?
+        .ignore_error();
+        Ok(Some(MenuStyle {
+            font,
+            gc,
+            background,
+            border,
+        }))
+    }
+
+    /// The text of every entry and the layout of the menu, from the text widths that the
+    /// server reports. `None` if the server cannot measure the text.
+    fn measure_menu(&self, font: Font) -> Result<Option<Measured>, Stop> {
+        let texts: Vec<Vec<u8>> = tray::menu(tray::MENU_VERSION)
+            .iter()
+            .map(|entry| latin1(entry.text()))
+            .collect();
+        let mut metrics = tray::MenuFont {
+            ascent: 0,
+            descent: 0,
+        };
+        let mut widths = Vec::with_capacity(texts.len());
+        for text in &texts {
+            let chars: Vec<Char2b> = text
+                .iter()
+                .map(|&byte| Char2b {
+                    byte1: 0,
+                    byte2: byte,
+                })
+                .collect();
+            let extents = match self.conn.query_text_extents(font, &chars)?.reply() {
+                Ok(extents) => extents,
+                Err(ReplyError::X11Error(_)) => return Ok(None),
+                Err(ReplyError::ConnectionError(_)) => return Err(Stop),
+            };
+            let positive = |value: i16| u16::try_from(value).unwrap_or(0);
+            metrics.ascent = metrics.ascent.max(positive(extents.font_ascent));
+            metrics.descent = metrics.descent.max(positive(extents.font_descent));
+            widths.push(u16::try_from(extents.overall_width.max(0)).unwrap_or(u16::MAX));
+        }
+        Ok(Some((texts, tray::menu_layout(&widths, metrics))))
+    }
+
+    /// Opens the menu at the pointer of `press`, unless there is no font for it. If the
+    /// pointer cannot be grabbed the menu is destroyed again: no click could close it.
+    fn open_menu(&mut self, press: &ButtonPressEvent) -> Result<(), Stop> {
+        let Some(style) = &self.style else {
+            return Ok(());
+        };
+        let Some((texts, layout)) = self.measure_menu(style.font)? else {
+            return Ok(());
+        };
+        if layout.width == 0 || layout.height == 0 {
+            return Ok(());
+        }
+        let conn = self.conn;
+        let screen = &conn.setup().roots[self.screen];
+        let outer = (
+            layout.width.saturating_add(2 * MENU_BORDER_WIDTH),
+            layout.height.saturating_add(2 * MENU_BORDER_WIDTH),
+        );
+        let (x, y) = tray::menu_position(
+            (press.root_x, press.root_y),
+            outer,
+            (screen.width_in_pixels, screen.height_in_pixels),
+        );
+
+        // Opaque and a top-level window of its own: the root visual and the default
+        // colour map, in which the colours of the style are allocated.
+        let window = conn.generate_id().map_err(stop)?;
+        conn.create_window(
+            screen.root_depth,
+            window,
+            self.root,
+            x,
+            y,
+            layout.width,
+            layout.height,
+            MENU_BORDER_WIDTH,
+            WindowClass::INPUT_OUTPUT,
+            screen.root_visual,
+            &CreateWindowAux::new()
+                .override_redirect(1)
+                .background_pixel(style.background)
+                .border_pixel(style.border)
+                .event_mask(EventMask::EXPOSURE),
+        )?
+        .ignore_error();
+        conn.change_property8(
+            PropMode::REPLACE,
+            window,
+            AtomEnum::WM_NAME,
+            AtomEnum::STRING,
+            NAME,
+        )?
+        .ignore_error();
+        conn.change_property8(
+            PropMode::REPLACE,
+            window,
+            self.atoms.net_wm_name,
+            self.atoms.utf8_string,
+            NAME,
+        )?
+        .ignore_error();
+        conn.change_property8(
+            PropMode::REPLACE,
+            window,
+            AtomEnum::WM_CLASS,
+            AtomEnum::STRING,
+            CLASS,
+        )?
+        .ignore_error();
+        conn.change_property32(
+            PropMode::REPLACE,
+            window,
+            self.atoms.net_wm_window_type,
+            AtomEnum::ATOM,
+            &[self.atoms.popup_menu],
+        )?
+        .ignore_error();
+        conn.map_window(window)?.ignore_error();
+        conn.configure_window(
+            window,
+            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+        )?
+        .ignore_error();
+        // Button presses only: the thread learns that a button was pressed and where,
+        // never a key. Without the grab no click outside the menu would reach it.
+        let grabbed = match conn
+            .grab_pointer(
+                false,
+                window,
+                EventMask::BUTTON_PRESS,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+                x11rb::NONE,
+                x11rb::NONE,
+                press.time,
+            )?
+            .reply()
+        {
+            Ok(reply) => reply.status == GrabStatus::SUCCESS,
+            Err(ReplyError::X11Error(_)) => false,
+            Err(ReplyError::ConnectionError(_)) => return Err(Stop),
+        };
+        if !grabbed {
+            conn.destroy_window(window)?.ignore_error();
+            conn.flush()?;
+            return Ok(());
+        }
+        conn.flush()?;
+        self.menu = Some(Menu {
+            window,
+            texts,
+            layout,
+        });
+        Ok(())
+    }
+
+    /// Closes the menu, if one is open: releases the grab and destroys the window.
+    fn close_menu(&mut self) -> Result<(), Stop> {
+        let Some(menu) = self.menu.take() else {
+            return Ok(());
+        };
+        let conn = self.conn;
+        conn.ungrab_pointer(x11rb::CURRENT_TIME)?.ignore_error();
+        conn.destroy_window(menu.window)?.ignore_error();
+        conn.flush()?;
+        Ok(())
+    }
+
+    /// Draws the text of every entry of the open menu.
+    fn draw_menu(&self) -> Result<(), Stop> {
+        let (Some(menu), Some(style)) = (&self.menu, &self.style) else {
+            return Ok(());
+        };
+        let conn = self.conn;
+        for (text, &baseline) in menu.texts.iter().zip(&menu.layout.baselines) {
+            conn.image_text8(menu.window, style.gc, menu.layout.text_x, baseline, text)?
+                .ignore_error();
+        }
+        conn.flush()?;
+        Ok(())
     }
 
     /// Docks with the owner of the tray selection, if there is one. `left` is a manager
@@ -439,6 +707,8 @@ impl Tray<'_> {
     /// Destroys the icon window and what belongs to it. Returns the manager it was
     /// offered to.
     fn undock(&mut self) -> Result<Option<Window>, Stop> {
+        // The menu belongs to the icon.
+        self.close_menu()?;
         let Some(dock) = self.dock.take() else {
             return Ok(None);
         };
@@ -489,6 +759,15 @@ impl Tray<'_> {
         conn.flush()?;
         Ok(())
     }
+}
+
+/// The text of a menu entry for the core font requests, which take one byte per character
+/// (Latin-1) and at most 255 of them. Other characters become `?`.
+fn latin1(text: &str) -> Vec<u8> {
+    text.chars()
+        .map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?'))
+        .take(255)
+        .collect()
 }
 
 /// For `generate_id`, which fails when the connection is gone or has no ids left.

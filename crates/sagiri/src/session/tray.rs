@@ -1,9 +1,10 @@
 //! The tray icon of session mode, as far as it needs no display: the state the icon
-//! shows, the notifier that keeps that state current, the picture, and the fixed values
-//! of the System Tray Protocol. The thread that talks to the X server is in `x11_tray`.
+//! shows, the notifier that keeps that state current, the picture, the menu and its
+//! layout, and the fixed values of the System Tray Protocol. The thread that talks to the
+//! X server is in `x11_tray`.
 //!
-//! The icon shows whether a session is active and nothing else. Nothing here holds or
-//! receives clipboard text.
+//! The icon shows whether a session is active and nothing else, and its menu shows the
+//! version. Nothing here holds or receives clipboard text.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -220,6 +221,137 @@ pub fn alpha_bits(depth: u8, red_mask: u32, green_mask: u32, blue_mask: u32) -> 
     }
 }
 
+/// One line of the tray menu.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum MenuEntry {
+    /// A line that shows text and does nothing when it is clicked.
+    Info(String),
+}
+
+impl MenuEntry {
+    /// The text the line shows.
+    pub fn text(&self) -> &str {
+        match self {
+            MenuEntry::Info(text) => text,
+        }
+    }
+}
+
+/// The version the tray menu shows: the version of the crate `sagiri`, which is what
+/// `sagiri-session --version` prints.
+pub const MENU_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The entries of the tray menu from top to bottom, for a session process of `version`.
+/// The menu shows fixed text only; nothing from a selection, the config or the key.
+pub fn menu(version: &str) -> Vec<MenuEntry> {
+    vec![MenuEntry::Info(format!("Sagiri {version}"))]
+}
+
+/// What the layout of the menu needs to know about its font, in pixels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MenuFont {
+    /// Height of the font above the baseline.
+    pub ascent: u16,
+    /// Depth of the font below the baseline.
+    pub descent: u16,
+}
+
+/// The size of the menu without its border, and where its text goes.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct MenuLayout {
+    pub width: u16,
+    pub height: u16,
+    /// The x position of the text of every entry.
+    pub text_x: i16,
+    /// The baseline of every entry, top to bottom.
+    pub baselines: Vec<i16>,
+}
+
+/// The space left and right of the widest text.
+const MENU_PADDING_X: u16 = 8;
+/// The space above and below the text of every line.
+const MENU_PADDING_Y: u16 = 4;
+
+/// The layout of a menu whose entries have texts of `text_widths` pixels in `font`. Every
+/// line is as high as the font plus `MENU_PADDING_Y` above and below; the menu is as wide
+/// as the widest text plus `MENU_PADDING_X` left and right.
+pub fn menu_layout(text_widths: &[u16], font: MenuFont) -> MenuLayout {
+    let line = font
+        .ascent
+        .saturating_add(font.descent)
+        .saturating_add(2 * MENU_PADDING_Y);
+    let widest = text_widths.iter().copied().max().unwrap_or(0);
+    let to_i16 = |value: u32| i16::try_from(value).unwrap_or(i16::MAX);
+    let baselines = (0u32..)
+        .zip(text_widths)
+        .map(|(row, _)| {
+            to_i16(row * u32::from(line) + u32::from(MENU_PADDING_Y) + u32::from(font.ascent))
+        })
+        .collect();
+    let lines = u32::try_from(text_widths.len()).unwrap_or(u32::MAX);
+    MenuLayout {
+        width: widest.saturating_add(2 * MENU_PADDING_X),
+        height: u16::try_from(lines.saturating_mul(u32::from(line))).unwrap_or(u16::MAX),
+        text_x: to_i16(u32::from(MENU_PADDING_X)),
+        baselines,
+    }
+}
+
+/// Where the top left corner of a menu of `size` (border included) goes on a screen of
+/// `screen` when the pointer is at `pointer`. Per axis the corner is at the pointer if the
+/// menu fits there, and otherwise the menu ends at the pointer; the result is kept on the
+/// screen, and is 0 for a menu larger than the screen.
+pub fn menu_position(pointer: (i16, i16), size: (u16, u16), screen: (u16, u16)) -> (i16, i16) {
+    let place = |pointer: i16, size: u16, screen: u16| -> i16 {
+        let (pointer, size, screen) = (i32::from(pointer), i32::from(size), i32::from(screen));
+        if size > screen {
+            return 0;
+        }
+        let corner = if pointer + size <= screen {
+            pointer
+        } else {
+            pointer - size
+        };
+        // Within 0..=screen - size, which fits an i16 since the screen is at most u16.
+        i16::try_from(corner.clamp(0, screen - size)).unwrap_or(i16::MAX)
+    };
+    (
+        place(pointer.0, size.0, screen.0),
+        place(pointer.1, size.1, screen.1),
+    )
+}
+
+/// The background of the menu.
+pub const MENU_BACKGROUND: Rgb = Rgb {
+    red: 0x26,
+    green: 0x26,
+    blue: 0x26,
+};
+
+/// The colour of the text of the menu.
+pub const MENU_TEXT: Rgb = Rgb {
+    red: 0xe6,
+    green: 0xe6,
+    blue: 0xe6,
+};
+
+/// The colour of the border of the menu.
+pub const MENU_BORDER: Rgb = Rgb {
+    red: 0x90,
+    green: 0x90,
+    blue: 0x90,
+};
+
+/// The core font of the menu. It is built into the X server.
+pub const MENU_FONT: &str = "fixed";
+
+/// The line that is written when the font of the menu cannot be opened.
+pub fn menu_warning() -> String {
+    format!(
+        "sagiri-session: the tray menu is not available: the X server has no font \"{MENU_FONT}\""
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,5 +566,143 @@ mod tests {
             blue: 0xff,
         };
         assert_eq!(colour.channels16(), (0, 0x8080, 0xffff));
+    }
+
+    #[test]
+    fn menu_first_entry_is_the_version() {
+        assert_eq!(menu("1.2.3"), [MenuEntry::Info("Sagiri 1.2.3".into())]);
+        assert_eq!(menu("1.2.3")[0].text(), "Sagiri 1.2.3");
+    }
+
+    #[test]
+    fn menu_version_is_the_crate_version() {
+        assert_eq!(MENU_VERSION, env!("CARGO_PKG_VERSION"));
+        let entries = menu(MENU_VERSION);
+        assert!(!entries.is_empty());
+        for entry in &entries {
+            let text = entry.text();
+            assert!(text.len() < 256, "{} bytes", text.len());
+            assert!(
+                text.bytes().all(|b| b.is_ascii_graphic() || b == b' '),
+                "not printable ASCII"
+            );
+        }
+    }
+
+    const FONT: MenuFont = MenuFont {
+        ascent: 11,
+        descent: 2,
+    };
+
+    #[test]
+    fn menu_layout_fits_the_text() {
+        for widths in [&[84u16][..], &[30, 120, 75]] {
+            let layout = menu_layout(widths, FONT);
+            let widest = *widths.iter().max().unwrap();
+            assert_eq!(layout.width, widest + 2 * MENU_PADDING_X, "{widths:?}");
+            assert_eq!(layout.text_x, i16::try_from(MENU_PADDING_X).unwrap());
+            let line = FONT.ascent + FONT.descent + 2 * MENU_PADDING_Y;
+            let count = u16::try_from(widths.len()).unwrap();
+            assert_eq!(layout.height, count * line, "{widths:?}");
+            assert_eq!(layout.baselines.len(), widths.len());
+            for (row, &baseline) in (0i32..).zip(&layout.baselines) {
+                let top = row * i32::from(line);
+                let bottom = top + i32::from(line);
+                let baseline = i32::from(baseline);
+                assert!(
+                    baseline - i32::from(FONT.ascent) >= top,
+                    "{widths:?} row {row}"
+                );
+                assert!(
+                    baseline + i32::from(FONT.descent) <= bottom,
+                    "{widths:?} row {row}"
+                );
+            }
+            // The text starts inside the menu, and the widest text ends inside it.
+            assert!(i32::from(layout.text_x) + i32::from(widest) < i32::from(layout.width));
+        }
+    }
+
+    #[test]
+    fn menu_layout_of_no_entries_is_empty() {
+        let layout = menu_layout(&[], FONT);
+        assert!(layout.baselines.is_empty());
+        assert_eq!(layout.height, 0);
+        // Extreme values give no panic either.
+        let huge = MenuFont {
+            ascent: u16::MAX,
+            descent: u16::MAX,
+        };
+        let _ = menu_layout(&[u16::MAX; 300], huge);
+        let _ = menu_layout(&[], huge);
+    }
+
+    const SCREEN: (u16, u16) = (1920, 1080);
+
+    #[test]
+    fn menu_position_opens_at_the_pointer() {
+        let size = (100, 22);
+        for pointer in [(0, 0), (12, 12), (500, 300), (1820, 1058)] {
+            assert_eq!(menu_position(pointer, size, SCREEN), pointer);
+        }
+    }
+
+    #[test]
+    fn menu_position_stays_on_the_screen() {
+        let size = (100u16, 22u16);
+        let (right, bottom) = (1919i16, 1079i16);
+        let pointers = [
+            // Edges.
+            (0, 500),
+            (right, 500),
+            (900, 0),
+            (900, bottom),
+            // Corners.
+            (0, 0),
+            (right, 0),
+            (0, bottom),
+            (right, bottom),
+            // Off the screen, which a pointer on another screen of the display can report.
+            (-5, -5),
+            (2500, 2500),
+        ];
+        for pointer in pointers {
+            let (x, y) = menu_position(pointer, size, SCREEN);
+            let at = format!("{pointer:?}");
+            assert!(x >= 0 && y >= 0, "{at}");
+            assert!(
+                i32::from(x) + i32::from(size.0) <= i32::from(SCREEN.0),
+                "{at}"
+            );
+            assert!(
+                i32::from(y) + i32::from(size.1) <= i32::from(SCREEN.1),
+                "{at}"
+            );
+            if pointer.0 == right {
+                assert_eq!(i32::from(x) + i32::from(size.0), i32::from(right), "{at}");
+            }
+            if pointer.1 == bottom {
+                assert_eq!(i32::from(y) + i32::from(size.1), i32::from(bottom), "{at}");
+            }
+        }
+    }
+
+    #[test]
+    fn menu_position_of_an_oversized_menu_is_the_origin() {
+        for pointer in [(0, 0), (700, 400), (1919, 1079)] {
+            assert_eq!(menu_position(pointer, (2000, 1200), SCREEN), (0, 0));
+            assert_eq!(menu_position(pointer, (u16::MAX, u16::MAX), SCREEN), (0, 0));
+        }
+        // Per axis: too wide, but not too high.
+        assert_eq!(menu_position((700, 400), (2000, 22), SCREEN), (0, 400));
+    }
+
+    #[test]
+    fn menu_warning_names_the_font() {
+        assert_eq!(
+            menu_warning(),
+            "sagiri-session: the tray menu is not available: the X server has no font \"fixed\""
+        );
+        assert!(menu_warning().contains(MENU_FONT));
     }
 }

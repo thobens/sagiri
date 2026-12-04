@@ -653,7 +653,9 @@ off, like the hotkey.
   and Plasma panels, stalonetray, trayer. A desktop without such a tray (GNOME Shell
   without an extension, for example) shows no icon, and nothing else changes.
 - A tray that starts after the session process, or restarts, gets the icon as well.
-- The icon has no menu. `sagiri-session quit` ends the session process.
+- A click with the right mouse button on the icon opens a menu. Its first line shows the
+  version of the running session process, which after an update may still be the old one.
+  The next click anywhere closes the menu. `sagiri-session quit` ends the session process.
 - `tray = false` in `[session]` switches the icon off.
 
 ### Starting with systemd

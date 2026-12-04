@@ -1776,8 +1776,9 @@ fn x11_tray_click_toggles() {
     wait_for("status active", || {
         session.status().filter(|s| s == "active")
     });
-    // Other buttons do nothing. Checked after each click, since two toggles would
-    // cancel out.
+    // Other buttons leave the state alone. Checked after each click, since two toggles
+    // would cancel out.
+    let observer = Observer::new();
     for button in [3, 2] {
         click_icon(button);
         thread::sleep(QUIET);
@@ -1786,7 +1787,14 @@ fn x11_tray_click_toggles() {
             Some("active"),
             "button {button}"
         );
+        // Button 3 opens the menu, which would swallow the next click.
+        if button == 3 {
+            let menu = observer.menu();
+            click_at(ELSEWHERE, 1);
+            observer.gone(menu);
+        }
     }
+    assert!(observer.menus().is_empty());
     click_icon(1);
     wait_for("status inactive", || {
         session.status().filter(|s| s == "inactive")
@@ -1943,4 +1951,421 @@ fn x11_tray_off_requests_no_dock() {
     let manager = TrayManager::start();
     let _session = Session::start("tray = false\n");
     assert_eq!(manager.dock_request(QUIET), None);
+}
+
+/// The colours of the tray menu, as `src/session/tray.rs` defines them.
+const MENU_BACKGROUND: (u8, u8, u8) = (0x26, 0x26, 0x26);
+const MENU_TEXT: (u8, u8, u8) = (0xe6, 0xe6, 0xe6);
+
+/// Where a click lands that is away from the icon and from a menu opened on the icon.
+const ELSEWHERE: (i16, i16) = (600, 600);
+
+/// A connection of its own that looks at the windows on the screen, so that it outlives
+/// a `TrayManager`.
+struct Observer {
+    conn: x11rb::rust_connection::RustConnection,
+    screen: usize,
+    root: u32,
+    screen_size: (u16, u16),
+    window_type: u32,
+    popup_menu: u32,
+}
+
+/// Where a window is and how large it is, without its border.
+struct Geometry {
+    x: i16,
+    y: i16,
+    width: u16,
+    height: u16,
+    border: u16,
+}
+
+impl Observer {
+    fn new() -> Self {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        require_x11_test();
+        let (conn, screen) = x11rb::connect(None).expect("cannot connect to the X server");
+        let atom = |name: &str| {
+            conn.intern_atom(false, name.as_bytes())
+                .unwrap()
+                .reply()
+                .unwrap()
+                .atom
+        };
+        let (window_type, popup_menu) = (
+            atom("_NET_WM_WINDOW_TYPE"),
+            atom("_NET_WM_WINDOW_TYPE_POPUP_MENU"),
+        );
+        let setup = &conn.setup().roots[screen];
+        let (root, screen_size) = (setup.root, (setup.width_in_pixels, setup.height_in_pixels));
+        Observer {
+            conn,
+            screen,
+            root,
+            screen_size,
+            window_type,
+            popup_menu,
+        }
+    }
+
+    /// The mapped, override-redirect children of the root window with the window type
+    /// `_NET_WM_WINDOW_TYPE_POPUP_MENU`.
+    fn menus(&self) -> Vec<u32> {
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, MapState};
+
+        let tree = self.conn.query_tree(self.root).unwrap().reply().unwrap();
+        tree.children
+            .into_iter()
+            .filter(|&window| {
+                // A window may go while it is looked at.
+                let Ok(attributes) = self.conn.get_window_attributes(window).unwrap().reply()
+                else {
+                    return false;
+                };
+                if !attributes.override_redirect || attributes.map_state == MapState::UNMAPPED {
+                    return false;
+                }
+                self.conn
+                    .get_property(false, window, self.window_type, AtomEnum::ATOM, 0, 4)
+                    .unwrap()
+                    .reply()
+                    .ok()
+                    .and_then(|reply| reply.value32().map(Iterator::collect::<Vec<u32>>))
+                    .is_some_and(|types| types == [self.popup_menu])
+            })
+            .collect()
+    }
+
+    /// The one open menu. Panics if none opens, and if there is more than one.
+    fn menu(&self) -> u32 {
+        let menus = wait_for("a menu", || {
+            Some(self.menus()).filter(|menus| !menus.is_empty())
+        });
+        assert_eq!(menus.len(), 1, "{menus:?}");
+        menus[0]
+    }
+
+    /// Waits until `menu` is destroyed, and checks that no other menu is open.
+    fn gone(&self, menu: u32) {
+        wait_for("the menu window to go", || {
+            (!self.exists(menu)).then_some(())
+        });
+        assert!(self.menus().is_empty());
+    }
+
+    fn geometry(&self, window: u32) -> Geometry {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let reply = self.conn.get_geometry(window).unwrap().reply().unwrap();
+        Geometry {
+            x: reply.x,
+            y: reply.y,
+            width: reply.width,
+            height: reply.height,
+            border: reply.border_width,
+        }
+    }
+
+    /// Whether `window` still exists.
+    fn exists(&self, window: u32) -> bool {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        self.conn
+            .get_window_attributes(window)
+            .unwrap()
+            .reply()
+            .is_ok()
+    }
+
+    /// The pixels of the inside of `window`.
+    fn image(&self, window: u32, width: u16, height: u16) -> Vec<u8> {
+        use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
+
+        self.conn
+            .get_image(ImageFormat::Z_PIXMAP, window, 0, 0, width, height, !0)
+            .unwrap()
+            .reply()
+            .expect("cannot read a window")
+            .data
+    }
+
+    /// The width of `text` in the font `fixed`, and the font's ascent and descent.
+    fn text_extents(&self, text: &str) -> (u16, sagiri::session::tray::MenuFont) {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::xproto::{Char2b, ConnectionExt as _};
+
+        let font = self.conn.generate_id().unwrap();
+        self.conn
+            .open_font(font, b"fixed")
+            .unwrap()
+            .check()
+            .expect("the X server has no font \"fixed\"");
+        let chars: Vec<Char2b> = text
+            .bytes()
+            .map(|byte| Char2b {
+                byte1: 0,
+                byte2: byte,
+            })
+            .collect();
+        let extents = self
+            .conn
+            .query_text_extents(font, &chars)
+            .unwrap()
+            .reply()
+            .unwrap();
+        self.conn.close_font(font).unwrap();
+        (
+            u16::try_from(extents.overall_width).unwrap(),
+            sagiri::session::tray::MenuFont {
+                ascent: u16::try_from(extents.font_ascent).unwrap(),
+                descent: u16::try_from(extents.font_descent).unwrap(),
+            },
+        )
+    }
+
+    /// Draws `text` as the menu does, at `origin` in a window of its own at `at` of
+    /// `width` by `height` pixels, and returns the pixels of that window.
+    fn draw_line(
+        &self,
+        at: (i16, i16),
+        (width, height): (u16, u16),
+        text: &str,
+        origin: (i16, i16),
+    ) -> Vec<u8> {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::xproto::{
+            ConnectionExt as _, CreateGCAux, CreateWindowAux, WindowClass,
+        };
+
+        let screen = &self.conn.setup().roots[self.screen];
+        let colors = screen.default_colormap;
+        let pixel = |(red, green, blue): (u8, u8, u8)| {
+            let wide = |c: u8| u16::from(c) * 257;
+            self.conn
+                .alloc_color(colors, wide(red), wide(green), wide(blue))
+                .unwrap()
+                .reply()
+                .unwrap()
+                .pixel
+        };
+        let (background, foreground) = (pixel(MENU_BACKGROUND), pixel(MENU_TEXT));
+        let window = self.conn.generate_id().unwrap();
+        self.conn
+            .create_window(
+                screen.root_depth,
+                window,
+                self.root,
+                at.0,
+                at.1,
+                width,
+                height,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                screen.root_visual,
+                &CreateWindowAux::new()
+                    .override_redirect(1)
+                    .background_pixel(background),
+            )
+            .unwrap()
+            .check()
+            .expect("cannot create the window of the expected line");
+        self.conn.map_window(window).unwrap().check().unwrap();
+        let font = self.conn.generate_id().unwrap();
+        self.conn.open_font(font, b"fixed").unwrap();
+        let gc = self.conn.generate_id().unwrap();
+        self.conn
+            .create_gc(
+                gc,
+                window,
+                &CreateGCAux::new()
+                    .font(font)
+                    .foreground(foreground)
+                    .background(background)
+                    .graphics_exposures(0),
+            )
+            .unwrap();
+        self.conn
+            .image_text8(window, gc, origin.0, origin.1, text.as_bytes())
+            .unwrap()
+            .check()
+            .unwrap();
+        let image = self.image(window, width, height);
+        self.conn.free_gc(gc).unwrap();
+        self.conn.close_font(font).unwrap();
+        self.conn.destroy_window(window).unwrap();
+        self.conn.flush().unwrap();
+        image
+    }
+}
+
+/// Clicks with mouse `button` at `at` on the screen.
+fn click_at(at: (i16, i16), button: u8) {
+    let status = Command::new("xdotool")
+        .args([
+            "mousemove",
+            &at.0.to_string(),
+            &at.1.to_string(),
+            "click",
+            &button.to_string(),
+        ])
+        .status()
+        .expect("cannot run xdotool");
+    assert!(status.success(), "xdotool failed");
+}
+
+#[test]
+#[ignore = "needs an X server; run scripts/x11-test.sh"]
+fn x11_tray_menu_opens_on_right_click() {
+    let observer = Observer::new();
+    let manager = TrayManager::start();
+    let session = Session::start("");
+    let icon = manager.docked();
+    manager.embed(icon, false);
+    assert!(observer.menus().is_empty());
+    click_icon(3);
+    let menu = observer.menu();
+    assert!(manager.override_redirect(menu));
+    let string = u32::from(x11rb::protocol::xproto::AtomEnum::STRING);
+    let utf8 = manager.atom("UTF8_STRING");
+    assert_eq!(
+        manager.property8(menu, "WM_NAME"),
+        (string, b"Sagiri".to_vec())
+    );
+    assert_eq!(
+        manager.property8(menu, "_NET_WM_NAME"),
+        (utf8, b"Sagiri".to_vec())
+    );
+    assert_eq!(
+        manager.property8(menu, "WM_CLASS"),
+        manager.property8(icon, "WM_CLASS")
+    );
+
+    let geometry = observer.geometry(menu);
+    assert_eq!(geometry.border, 1);
+    let outer = (geometry.width + 2, geometry.height + 2);
+    // `click_icon` presses in the middle of the icon, which is in the top left corner.
+    let middle = i16::try_from(TRAY_SIDE / 2).unwrap();
+    assert_eq!(
+        sagiri::session::tray::menu_position((middle, middle), outer, observer.screen_size),
+        (geometry.x, geometry.y)
+    );
+    let (screen_width, screen_height) = observer.screen_size;
+    assert!(geometry.x >= 0 && geometry.y >= 0);
+    assert!(i32::from(geometry.x) + i32::from(outer.0) <= i32::from(screen_width));
+    assert!(i32::from(geometry.y) + i32::from(outer.1) <= i32::from(screen_height));
+
+    thread::sleep(QUIET);
+    assert_eq!(session.status().as_deref(), Some("inactive"));
+    assert_eq!(observer.menus(), [menu]);
+}
+
+#[test]
+#[ignore = "needs an X server; run scripts/x11-test.sh"]
+fn x11_tray_menu_shows_the_version() {
+    let observer = Observer::new();
+    let manager = TrayManager::start();
+    let _session = Session::start("");
+    manager.embed(manager.docked(), false);
+    click_icon(3);
+    let menu = observer.menu();
+
+    let line = format!("Sagiri {}", env!("CARGO_PKG_VERSION"));
+    let (width, font) = observer.text_extents(&line);
+    let layout = sagiri::session::tray::menu_layout(&[width], font);
+    let geometry = observer.geometry(menu);
+    assert_eq!(
+        (geometry.width, geometry.height),
+        (layout.width, layout.height)
+    );
+
+    // Away from the menu, which is near the top left corner.
+    let expected = observer.draw_line(
+        (400, 400),
+        (layout.width, layout.height),
+        &line,
+        (layout.text_x, layout.baselines[0]),
+    );
+    wait_for("the menu to show the version", || {
+        (observer.image(menu, layout.width, layout.height) == expected).then_some(())
+    });
+    let (background, text) = (manager.pixel(MENU_BACKGROUND), manager.pixel(MENU_TEXT));
+    assert_ne!(background, text);
+    assert!(manager.count_in(menu, layout.width, layout.height, background) > 0);
+    assert!(manager.count_in(menu, layout.width, layout.height, text) > 0);
+}
+
+#[test]
+#[ignore = "needs an X server; run scripts/x11-test.sh"]
+fn x11_tray_menu_closes_on_a_press_elsewhere() {
+    let observer = Observer::new();
+    let manager = TrayManager::start();
+    let session = Session::start("");
+    manager.embed(manager.docked(), false);
+    click_icon(3);
+    let menu = observer.menu();
+    click_at(ELSEWHERE, 1);
+    observer.gone(menu);
+    thread::sleep(QUIET);
+    assert_eq!(session.status().as_deref(), Some("inactive"));
+
+    click_icon(3);
+    assert_ne!(observer.menu(), menu);
+}
+
+#[test]
+#[ignore = "needs an X server; run scripts/x11-test.sh"]
+fn x11_tray_menu_press_on_the_icon_closes_without_toggle() {
+    let observer = Observer::new();
+    let manager = TrayManager::start();
+    let session = Session::start("");
+    manager.embed(manager.docked(), false);
+    click_icon(3);
+    let menu = observer.menu();
+    click_icon(1);
+    observer.gone(menu);
+    thread::sleep(QUIET);
+    assert_eq!(session.status().as_deref(), Some("inactive"));
+    click_icon(1);
+    wait_for("status active", || {
+        session.status().filter(|s| s == "active")
+    });
+    assert!(observer.menus().is_empty());
+}
+
+#[test]
+#[ignore = "needs an X server; run scripts/x11-test.sh"]
+fn x11_tray_menu_right_click_closes_an_open_menu() {
+    let observer = Observer::new();
+    let manager = TrayManager::start();
+    let session = Session::start("");
+    manager.embed(manager.docked(), false);
+    click_icon(3);
+    let menu = observer.menu();
+    click_icon(3);
+    observer.gone(menu);
+    // The press that closed the menu opens no new one.
+    thread::sleep(QUIET);
+    assert!(observer.menus().is_empty());
+    assert_eq!(session.status().as_deref(), Some("inactive"));
+}
+
+#[test]
+#[ignore = "needs an X server; run scripts/x11-test.sh"]
+fn x11_tray_menu_closes_when_the_tray_goes() {
+    let observer = Observer::new();
+    let first = TrayManager::start();
+    let session = Session::start("");
+    first.embed(first.docked(), false);
+    click_icon(3);
+    let menu = observer.menu();
+    drop(first);
+    observer.gone(menu);
+
+    let second = TrayManager::start();
+    second.embed(second.docked(), false);
+    click_icon(3);
+    observer.menu();
+    assert_eq!(session.status().as_deref(), Some("inactive"));
 }
