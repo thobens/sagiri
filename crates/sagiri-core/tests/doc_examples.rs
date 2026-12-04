@@ -128,6 +128,20 @@ fn indent(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
 
+/// True if `line` opens an inline module of any visibility: `mod tests {`,
+/// `pub mod x {`, `pub(crate) mod test_support {`.
+fn is_mod_start(line: &str) -> bool {
+    let mut t = line.trim_start();
+    if let Some(rest) = t.strip_prefix("pub") {
+        t = match rest.strip_prefix('(') {
+            Some(inner) => inner.split_once(')').map_or(rest, |(_, after)| after),
+            None => rest,
+        }
+        .trim_start();
+    }
+    t.starts_with("mod ") && t.ends_with('{')
+}
+
 /// The type an `impl` line at the start of a line is for: `Key` for `impl Key {`,
 /// `HostnameRule` for `impl Rule for HostnameRule {`, `Context` for `impl Context<'_> {`.
 fn impl_type(line: &str) -> String {
@@ -238,10 +252,7 @@ fn public_functions(text: &str) -> Vec<Function> {
                 .iter()
                 .position(|l| !l.trim_start().starts_with("#["))
                 .map(|p| i + 1 + p);
-            if let Some(m) = next.filter(|&m| {
-                let t = lines[m].trim_start();
-                (t.starts_with("mod ") || t.starts_with("pub mod ")) && t.ends_with('{')
-            }) {
+            if let Some(m) = next.filter(|&m| is_mod_start(lines[m])) {
                 let close = format!("{}}}", " ".repeat(indent(lines[m])));
                 let end = lines[m + 1..]
                     .iter()
@@ -252,6 +263,12 @@ fn public_functions(text: &str) -> Vec<Function> {
                 in_block = false;
                 continue;
             }
+        }
+        if trimmed.starts_with("//!") {
+            // An inner doc comment documents the module, never the item after it.
+            doc_has_block = false;
+            i += 1;
+            continue;
         }
         if let Some(doc) = doc_text(line) {
             if let Some(info) = fence_info(doc) {

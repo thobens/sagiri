@@ -45,8 +45,9 @@ static SCHEME_AT_START: LazyLock<Regex> =
 ///   is kept, and anything else gets pseudo-text of the same shape, percent escapes kept.
 ///   A query part without `=` changes only where another rule finds a value in it.
 ///
-/// An IP address as host, the path, the fragment and the query go through
-/// [`Context::nested`], so the rule [nests](Rule::nests).
+/// A host in brackets or an IP address as host, the path, the fragment and a query part
+/// without `=` go through [`Context::nested`], and each query value through the same run
+/// of the engine, so the rule [nests](Rule::nests).
 pub struct UrlRule;
 
 /// Length of `url` after trimming trailing punctuation and unmatched closing brackets.
