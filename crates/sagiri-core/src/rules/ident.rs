@@ -674,7 +674,8 @@ static COMPILED: LazyLock<Vec<Compiled>> =
 /// # let key = Key::from_bytes(std::array::from_fn(|i| i as u8));
 ///
 /// // The formats that are on by default: the Swiss AHV number.
-/// let engine = Engine::new(Pseudonymizer::new(&key), vec![Box::new(IdentifierRule::default())]);
+/// let rule = IdentifierRule::default();
+/// let engine = Engine::new(Pseudonymizer::new(&key), vec![Box::new(rule)]);
 /// let found = engine.analyze("AHV 756.1234.5678.97, SSN 078-05-1120");
 /// assert_eq!(found.len(), 1);
 /// assert_eq!(found[0].kind, Kind::Identifier);
@@ -715,7 +716,8 @@ impl IdentifierRule {
     /// let err = IdentifierRule::new(&["us_ssn".to_string(), "xx_unknown".to_string()])
     ///     .map(|_| ())
     ///     .unwrap_err();
-    /// assert!(matches!(err, ConfigError::Invalid { ref key, .. } if key == "identifiers.enabled[1]"));
+    /// let key = "identifiers.enabled[1]";
+    /// assert!(matches!(err, ConfigError::Invalid { key: ref k, .. } if k == key));
     /// assert!(!err.to_string().contains("xx_unknown"));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -767,6 +769,11 @@ impl Rule for IdentifierRule {
     }
 
     fn replace(&self, original: &str, ctx: &Context<'_>) -> String {
+        // The first format in the order of the rule (that of `BUILTIN`) whose groups,
+        // literals, constraints and checksum accept `original` decides the domain,
+        // whichever format detected the value and whether a keyword stood before it.
+        // Where two formats accept the same value, that order chooses its replacement,
+        // so the order of `BUILTIN` is part of the compatibility contract.
         let Some((c, style)) = self
             .formats
             .iter()
@@ -1032,7 +1039,36 @@ mod tests {
     }
 
     #[test]
-    fn both_formats_report_a_range_once() {
+    fn two_formats_report_a_range_once() {
+        // Two formats of the same shape with different ids both match every value.
+        static FIRST: IdFormat = IdFormat {
+            id: "test_first",
+            ..NARROW
+        };
+        static SECOND: IdFormat = IdFormat {
+            id: "test_second",
+            ..NARROW
+        };
+        let first = Compiled::new(&FIRST);
+        let second = Compiled::new(&SECOND);
+        let text = "a 5000-50 b";
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        first.detect(text, &mut a);
+        second.detect(text, &mut b);
+        assert_eq!(a, vec![2..9]);
+        assert_eq!(b, a);
+        let rule = IdentifierRule {
+            formats: vec![Box::leak(Box::new(first)), Box::leak(Box::new(second))],
+        };
+        assert_eq!(rule.detect(text), vec![2..9]);
+        let e = Engine::new(pseudo(), vec![Box::new(rule)]);
+        let found = e.analyze(text);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].original, "5000-50");
+    }
+
+    #[test]
+    fn formats_are_taken_once_in_builtin_order() {
         let rule = IdentifierRule::new(&["ch_ahv".to_string(), "ch_ahv".to_string()]).unwrap();
         assert_eq!(rule.formats.len(), 1);
         let rule = IdentifierRule::new(&["us_ssn".to_string(), "ch_ahv".to_string()]).unwrap();

@@ -129,8 +129,8 @@ mod tests {
 
 /// All built-in rules, in `Kind` order: url, email, ipv4, ipv6, hostname,
 /// `payment_card`, iban, phone, identifier (with the formats that are on by default, see
-/// [`ident::IdentifierRule::default`]). The term rule is not included: it needs the user's terms
-/// and is built with [`term::TermRule::new`].
+/// [`ident::IdentifierRule::default`]). The term rule is not included: it needs the
+/// user's terms and is built with [`term::TermRule::new`].
 ///
 /// ```
 /// use sagiri_core::engine::Engine;

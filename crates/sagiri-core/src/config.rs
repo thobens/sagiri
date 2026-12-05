@@ -569,8 +569,8 @@ fn locate(table: &toml::de::DeTable<'_>, offset: usize) -> Option<(String, &'sta
                     };
                     (format!("session.{sk}"), expected)
                 }),
-            // A `rules`, `identifiers` or `session` that is not a table is rejected in `parse` before
-            // this runs.
+            // A `rules`, `identifiers` or `session` that is not a table is rejected in
+            // `parse` before this runs.
             _ => None,
         };
         if found.is_some() {
