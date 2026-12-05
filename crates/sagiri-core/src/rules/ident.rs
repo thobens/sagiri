@@ -97,6 +97,15 @@ pub enum Checksum {
     /// doubled (less 9 if above 9), the check digit makes the sum a multiple of 10. One
     /// check position, the last digit.
     Luhn,
+    /// The weighted mod 11 check digit of the Dutch BSN (the "11-proof"): the digits are
+    /// weighted from the left with `n + 1`, `n`, … `2` for `n` digits before the check
+    /// digit, and the check digit with −1; the sum is a multiple of 11. A payload whose
+    /// weighted sum leaves 10 has no check digit. One check position, the last digit.
+    Mod11Weighted,
+    /// The two-digit key of the French NIR: `97` minus the number formed by the other
+    /// digits, mod 97, written with two digits (`01` to `97`). Two check positions, the
+    /// last two digits.
+    Mod97Key,
 }
 
 impl Checksum {
@@ -121,6 +130,29 @@ impl Checksum {
                 .iter()
                 .all(u8::is_ascii_digit)
                 .then(|| vec![super::card::luhn_check_digit(payload)]),
+            Checksum::Mod11Weighted => {
+                if !payload.iter().all(u8::is_ascii_digit) {
+                    return None;
+                }
+                let sum: u64 = payload
+                    .iter()
+                    .rev()
+                    .enumerate()
+                    .map(|(i, &b)| u64::from(b - b'0') * (i as u64 + 2))
+                    .sum();
+                let check = (sum % 11) as u8;
+                (check < 10).then(|| vec![b'0' + check])
+            }
+            Checksum::Mod97Key => {
+                if !payload.iter().all(u8::is_ascii_digit) {
+                    return None;
+                }
+                let rest = payload
+                    .iter()
+                    .fold(0u64, |acc, &b| (acc * 10 + u64::from(b - b'0')) % 97);
+                let key = (97 - rest) as u8;
+                Some(vec![b'0' + key / 10, b'0' + key % 10])
+            }
         }
     }
 
@@ -129,7 +161,8 @@ impl Checksum {
     fn len(self) -> usize {
         match self {
             Checksum::None => 0,
-            Checksum::Gs1Mod10 | Checksum::Luhn => 1,
+            Checksum::Gs1Mod10 | Checksum::Luhn | Checksum::Mod11Weighted => 1,
+            Checksum::Mod97Key => 2,
         }
     }
 }
@@ -211,7 +244,8 @@ pub struct IdFormat {
     /// Stable machine name, the name in `[identifiers] enabled` or the `id` of a
     /// `[[identifiers.custom]]` entry. It is part of the domain of the replacement
     /// (`id/<id>`, or `id-custom/<id>` for a format of the user's own) and never changes
-    /// once shipped.
+    /// once shipped. Two built-in descriptions share an id where one format allows two
+    /// groupings ([`NL_BSN`], [`NL_BSN_333`]).
     pub id: Cow<'static, str>,
     /// True for a format of the user's own; its domain is `id-custom/<id>`.
     pub custom: bool,
@@ -335,11 +369,252 @@ pub const US_SSN: IdFormat = IdFormat {
     keep: 0,
 };
 
-/// Every built-in format, in the order the rule tries them.
-pub const BUILTIN: &[IdFormat] = &[CH_AHV, US_SSN];
+/// The Dutch citizen service number (burgerservicenummer, BSN): 9 digits, the last a
+/// check digit of the 11-proof ([`Checksum::Mod11Weighted`]), the first not `0`. Groups of
+/// 4, 2 and 3 (`1112.22.333`), joined by `.` or a group space, or standing together. The
+/// grouping 3-3-3 is [`NL_BSN_333`], a description under the same id. On by default.
+pub const NL_BSN: IdFormat = IdFormat {
+    id: Cow::Borrowed("nl_bsn"),
+    custom: false,
+    groups: Cow::Borrowed(&[
+        Cow::Borrowed(&[D, D, D, D]),
+        Cow::Borrowed(&[D, D]),
+        Cow::Borrowed(&[D, D, D]),
+    ]),
+    separators: Separators {
+        between: Cow::Borrowed(&[Sep::Dot, Sep::Space]),
+        contiguous: true,
+    },
+    checksum: Checksum::Mod11Weighted,
+    check: Cow::Borrowed(&[8]),
+    constraints: Cow::Borrowed(&[Constraint::NotEqual {
+        at: 0..1,
+        value: "0",
+    }]),
+    bare: Bare::Always,
+    keep: 0,
+};
+
+/// The Dutch BSN of [`NL_BSN`] in groups of 3, 3 and 3 (`111.222.333`, `111 222 333`).
+/// It shares the id `nl_bsn`, and with it the domain, so a number gets the same digits in
+/// either grouping; its contiguous form is that of [`NL_BSN`].
+pub const NL_BSN_333: IdFormat = IdFormat {
+    groups: Cow::Borrowed(&[
+        Cow::Borrowed(&[D, D, D]),
+        Cow::Borrowed(&[D, D, D]),
+        Cow::Borrowed(&[D, D, D]),
+    ]),
+    separators: Separators {
+        between: Cow::Borrowed(&[Sep::Dot, Sep::Space]),
+        contiguous: false,
+    },
+    ..NL_BSN
+};
+
+/// The French social security number (numéro d'inscription au répertoire, NIR): 13 digits
+/// and a two-digit key ([`Checksum::Mod97Key`]), in groups of 1, 2, 2, 2, 3, 3 and 2
+/// (`1 85 05 78 006 084 36`), joined by a group space or standing together. The first
+/// digit (sex) is `1` or `2`. The month (fourth and fifth digit) is `00` to `12`, `20` to
+/// `42` or `50` to `99`, the values of the INSEE description of the number: `01` to `12`,
+/// and the others where the civil status is incomplete. Numbers of people born in Corsica
+/// (`2A`, `2B`) are not detected. On by default.
+pub const FR_NIR: IdFormat = IdFormat {
+    id: Cow::Borrowed("fr_nir"),
+    custom: false,
+    groups: Cow::Borrowed(&[
+        Cow::Borrowed(&[D]),
+        Cow::Borrowed(&[D, D]),
+        Cow::Borrowed(&[D, D]),
+        Cow::Borrowed(&[D, D]),
+        Cow::Borrowed(&[D, D, D]),
+        Cow::Borrowed(&[D, D, D]),
+        Cow::Borrowed(&[D, D]),
+    ]),
+    separators: Separators {
+        between: Cow::Borrowed(&[Sep::Space]),
+        contiguous: true,
+    },
+    checksum: Checksum::Mod97Key,
+    check: Cow::Borrowed(&[13, 14]),
+    constraints: Cow::Borrowed(&[
+        Constraint::NotIn {
+            at: 0..1,
+            min: 0,
+            max: 0,
+        },
+        Constraint::NotIn {
+            at: 0..1,
+            min: 3,
+            max: 9,
+        },
+        Constraint::NotIn {
+            at: 3..5,
+            min: 13,
+            max: 19,
+        },
+        Constraint::NotIn {
+            at: 3..5,
+            min: 43,
+            max: 49,
+        },
+    ]),
+    bare: Bare::Always,
+    keep: 0,
+};
+
+/// The letters `A` to `Z`, one after the other.
+const LETTERS: [u8; 26] = {
+    let mut out = [0u8; 26];
+    let mut i = 0;
+    while i < 26 {
+        out[i] = b'A' + i as u8;
+        i += 1;
+    }
+    out
+};
+
+/// Every pair of letters, `AA`, `AB`, … `ZZ`, one after the other.
+const LETTER_PAIRS: [u8; 2 * 26 * 26] = {
+    let mut out = [0u8; 2 * 26 * 26];
+    let mut i = 0;
+    while i < 26 * 26 {
+        out[2 * i] = b'A' + (i / 26) as u8;
+        out[2 * i + 1] = b'A' + (i % 26) as u8;
+        i += 1;
+    }
+    out
+};
+
+/// `len` characters of `ascii` from `at`, as a string, so that a constraint built at
+/// compile time can name them as a `&'static str`.
+const fn ascii_at(ascii: &'static [u8], at: usize, len: usize) -> &'static str {
+    match std::str::from_utf8(ascii.split_at(at).1.split_at(len).0) {
+        Ok(s) => s,
+        Err(_) => panic!("not ASCII"),
+    }
+}
+
+const fn has(set: &[u8], c: u8) -> bool {
+    let mut i = 0;
+    while i < set.len() {
+        if set[i] == c {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// True if the prefix `ab` of a UK National Insurance number is not allocated: the first
+/// letter is one of `D F I Q U V`, the second one of `D F I O Q U V`, or the pair one of
+/// `BG GB KN NK NT TN ZZ`.
+const fn nino_prefix_excluded(a: u8, b: u8) -> bool {
+    const PAIRS: &[[u8; 2]] = &[*b"BG", *b"GB", *b"KN", *b"NK", *b"NT", *b"TN", *b"ZZ"];
+    if has(b"DFIQUV", a) || has(b"DFIOQUV", b) {
+        return true;
+    }
+    let mut i = 0;
+    while i < PAIRS.len() {
+        if PAIRS[i][0] == a && PAIRS[i][1] == b {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// The number of excluded prefixes of a UK National Insurance number.
+const NINO_EXCLUDED_PREFIXES: usize = {
+    let mut n = 0;
+    let mut i = 0;
+    while i < 26 * 26 {
+        if nino_prefix_excluded(LETTER_PAIRS[2 * i], LETTER_PAIRS[2 * i + 1]) {
+            n += 1;
+        }
+        i += 1;
+    }
+    n
+};
+
+/// The letters after `D`, which never end a UK National Insurance number.
+const NINO_EXCLUDED_SUFFIXES: usize = 26 - 4;
+
+/// The constraints of the UK National Insurance number: one *not equal* per excluded
+/// prefix, all on positions 0 and 1 so that the fields of two constraints never overlap
+/// partly, then one per excluded final letter.
+const NINO_CONSTRAINTS: [Constraint; NINO_EXCLUDED_PREFIXES + NINO_EXCLUDED_SUFFIXES] = {
+    const UNSET: Constraint = Constraint::NotEqual {
+        at: 0..0,
+        value: "",
+    };
+    let mut out = [UNSET; NINO_EXCLUDED_PREFIXES + NINO_EXCLUDED_SUFFIXES];
+    let mut n = 0;
+    let mut i = 0;
+    while i < 26 * 26 {
+        if nino_prefix_excluded(LETTER_PAIRS[2 * i], LETTER_PAIRS[2 * i + 1]) {
+            out[n] = Constraint::NotEqual {
+                at: 0..2,
+                value: ascii_at(&LETTER_PAIRS, 2 * i, 2),
+            };
+            n += 1;
+        }
+        i += 1;
+    }
+    let mut c = 26 - NINO_EXCLUDED_SUFFIXES;
+    while c < 26 {
+        out[n] = Constraint::NotEqual {
+            at: 8..9,
+            value: ascii_at(&LETTERS, c, 1),
+        };
+        n += 1;
+        c += 1;
+    }
+    out
+};
+
+/// The UK National Insurance number (NINO): 2 letters, 6 digits and a letter `A` to `D`,
+/// in groups of 2, 2, 2, 2 and 1 (`AB 12 34 56 C`), joined by a group space or standing
+/// together. The first letter is not `D`, `F`, `I`, `Q`, `U` or `V`, the second not `D`,
+/// `F`, `I`, `O`, `Q`, `U` or `V`, and the prefixes `BG`, `GB`, `KN`, `NK`, `NT`, `TN` and
+/// `ZZ` are not allocated. There is no check character, so the contiguous form is
+/// detected only after a keyword such as `NINO`. Off by default: other codes of this
+/// shape match as well.
+pub const UK_NINO: IdFormat = IdFormat {
+    id: Cow::Borrowed("uk_nino"),
+    custom: false,
+    groups: Cow::Borrowed(&[
+        Cow::Borrowed(&[Pos::Letter, Pos::Letter]),
+        Cow::Borrowed(&[D, D]),
+        Cow::Borrowed(&[D, D]),
+        Cow::Borrowed(&[D, D]),
+        Cow::Borrowed(&[Pos::Letter]),
+    ]),
+    separators: Separators {
+        between: Cow::Borrowed(&[Sep::Space]),
+        contiguous: true,
+    },
+    checksum: Checksum::None,
+    check: Cow::Borrowed(&[]),
+    constraints: Cow::Borrowed(&NINO_CONSTRAINTS),
+    bare: Bare::AfterKeyword(Cow::Borrowed(&[
+        Cow::Borrowed("NINO"),
+        Cow::Borrowed("NI"),
+        Cow::Borrowed("NI number"),
+        Cow::Borrowed("NI no"),
+        Cow::Borrowed("national insurance"),
+        Cow::Borrowed("national insurance number"),
+        Cow::Borrowed("national insurance no"),
+    ])),
+    keep: 0,
+};
+
+/// Every built-in format, in the order the rule tries them. A format with two groupings
+/// has one description per grouping under the same id ([`NL_BSN`] and [`NL_BSN_333`]);
+/// they differ in nothing else than the groups and whether the contiguous form is taken.
+pub const BUILTIN: &[IdFormat] = &[CH_AHV, US_SSN, NL_BSN, NL_BSN_333, FR_NIR, UK_NINO];
 
 /// The ids of the built-in formats that run unless the config names others.
-const DEFAULT_IDS: &[&str] = &["ch_ahv"];
+const DEFAULT_IDS: &[&str] = &["ch_ahv", "nl_bsn", "fr_nir"];
 
 /// How a value joins its groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -576,7 +851,7 @@ impl Compiled {
         let mut ok = false;
         for _ in 0..MAX_DRAWS {
             self.draw(&mut out, stream);
-            if self.constraints_hold(&out) {
+            if self.constraints_hold(&out) && self.has_check(&out) {
                 ok = true;
                 break;
             }
@@ -597,8 +872,36 @@ impl Compiled {
         if self.drawn.iter().all(|&i| out[i] == canon[i]) {
             self.make_different(&mut out);
         }
+        if !self.has_check(&out) {
+            self.make_checkable(&mut out, canon);
+        }
         self.set_check(&mut out);
         out
+    }
+
+    /// True if the checksum has check characters for the positions of `out` that are not
+    /// check positions. Only [`Checksum::Mod11Weighted`] has payloads without one.
+    fn has_check(&self, out: &[u8]) -> bool {
+        self.format.checksum.compute(&self.payload(out)).is_some()
+    }
+
+    /// Changes `out`, whose payload has no check characters, so that it has them, still
+    /// keeps every constraint and still differs from `canon` in a drawn position: the
+    /// first drawn position for which that holds moves to the next character of its
+    /// class. For the 11-proof, a change of one digit moves the weighted sum off the
+    /// remainder 10, so the first or second digit always does.
+    fn make_checkable(&self, out: &mut [u8], canon: &[u8]) {
+        for &i in &self.drawn {
+            let was = out[i];
+            out[i] = next_in_class(self.positions[i], was);
+            if self.constraints_hold(out)
+                && self.has_check(out)
+                && self.drawn.iter().any(|&j| out[j] != canon[j])
+            {
+                return;
+            }
+            out[i] = was;
+        }
     }
 
     /// Changes `out`, equal to the original in every drawn position, so that it differs
@@ -1009,9 +1312,12 @@ static COMPILED: LazyLock<Vec<Arc<Compiled>>> = LazyLock::new(|| {
 /// positions, draws every other position by its class from a stream seeded with the
 /// canonical form (the value in upper case without separators) under the domain
 /// `id/<format id>` (`id-custom/<format id>` for a format of the user's own), and
-/// recomputes the check characters. A draw that breaks a constraint is replaced by the
-/// next; after 32 draws each broken field is set to its smallest allowed value. The
-/// replacement never equals the original. Separators and letter case stay as written, so
+/// recomputes the check characters. A draw that breaks a constraint, or for which the
+/// checksum has no check character (the 11-proof of the BSN with a weighted sum that
+/// leaves 10), is replaced by the next; after 32 draws each broken field is set to its
+/// smallest allowed value, and a value still without a check character moves the first
+/// drawn position that allows it to the next character of its class. The replacement
+/// never equals the original. Separators and letter case stay as written, so
 /// a value gets the same replacement whichever separators it is written with.
 ///
 /// ```
@@ -1021,7 +1327,8 @@ static COMPILED: LazyLock<Vec<Arc<Compiled>>> = LazyLock::new(|| {
 /// # use sagiri_core::{key::Key, pseudo::Pseudonymizer};
 /// # let key = Key::from_bytes(std::array::from_fn(|i| i as u8));
 ///
-/// // The formats that are on by default: the Swiss AHV number.
+/// // The formats that are on by default: the Swiss AHV number, the Dutch BSN and the
+/// // French NIR.
 /// let rule = IdentifierRule::default();
 /// let engine = Engine::new(Pseudonymizer::new(&key), vec![Box::new(rule)]);
 /// let found = engine.analyze("AHV 756.1234.5678.97, SSN 078-05-1120");
@@ -1125,8 +1432,9 @@ impl IdentifierRule {
 }
 
 impl Default for IdentifierRule {
-    /// The built-in formats that are on by default: `ch_ahv`. `us_ssn` is off, since
-    /// without a checksum it also matches some order and reference numbers.
+    /// The built-in formats that are on by default: `ch_ahv`, `nl_bsn` and `fr_nir`.
+    /// `us_ssn` and `uk_nino` are off, since without a checksum they also match some
+    /// order, reference and part numbers.
     fn default() -> Self {
         IdentifierRule {
             formats: COMPILED
@@ -1283,10 +1591,33 @@ mod tests {
         }
         let ids: Vec<&str> = BUILTIN.iter().map(|f| &*f.id).collect();
         assert!(DEFAULT_IDS.iter().all(|d| ids.contains(d)));
+        // Descriptions under one id follow each other and differ only in the grouping:
+        // the same positions, checksum, constraints and keywords, so that a value gets
+        // the same replacement in each, and one of them takes the contiguous form.
+        for (i, f) in BUILTIN.iter().enumerate() {
+            let same: Vec<&IdFormat> = BUILTIN.iter().filter(|g| g.id == f.id).collect();
+            let contiguous = same.iter().filter(|g| g.separators.contiguous).count();
+            assert!(contiguous <= 1, "{}", f.id);
+            if std::ptr::eq(same[0], f) {
+                continue;
+            }
+            assert_eq!(BUILTIN[i - 1].id, f.id);
+            assert_eq!(contiguous, 1, "{}", f.id);
+            let first = Compiled::new(same[0].clone());
+            let this = Compiled::new(f.clone());
+            assert_eq!(this.positions, first.positions, "{}", f.id);
+            assert_eq!(f.checksum, same[0].checksum, "{}", f.id);
+            assert_eq!(f.check, same[0].check, "{}", f.id);
+            assert_eq!(f.constraints, same[0].constraints, "{}", f.id);
+            assert_eq!(f.bare, same[0].bare, "{}", f.id);
+            assert_eq!(f.keep, same[0].keep, "{}", f.id);
+            assert_eq!(f.custom, same[0].custom, "{}", f.id);
+            assert_ne!(f.groups, same[0].groups, "{}", f.id);
+        }
         let mut unique = ids.clone();
         unique.sort_unstable();
         unique.dedup();
-        assert_eq!(unique.len(), ids.len());
+        assert_eq!(unique, ["ch_ahv", "fr_nir", "nl_bsn", "uk_nino", "us_ssn"]);
     }
 
     #[test]
@@ -2158,7 +2489,454 @@ mod tests {
         }
     }
 
+    /// The spellings of a canonical value `d` in groups of `sizes`: contiguous (if
+    /// `contiguous`), and with each separator in `seps`.
+    fn spellings(d: &str, sizes: &[usize], seps: &[&str], contiguous: bool) -> Vec<String> {
+        let mut out: Vec<String> = seps.iter().map(|sep| group(d, sizes, sep)).collect();
+        if contiguous {
+            out.push(d.to_string());
+        }
+        out
+    }
+
+    const SPACES: [&str; 3] = [" ", "\u{a0}", "\u{202f}"];
+
+    fn bsn_valid(d: &str) -> bool {
+        let b = d.as_bytes();
+        let sum: i64 = b
+            .iter()
+            .zip([9, 8, 7, 6, 5, 4, 3, 2, -1])
+            .map(|(&c, w)| i64::from(c - b'0') * w)
+            .sum();
+        b.len() == 9 && b[0] != b'0' && sum % 11 == 0
+    }
+
+    /// The BSN spellings of `d`: groups 4-2-3 and 3-3-3 with `.` and each group space,
+    /// and contiguous.
+    fn bsn_spellings(d: &str) -> Vec<String> {
+        let seps = [".", " ", "\u{a0}", "\u{202f}"];
+        let mut out = spellings(d, &[4, 2, 3], &seps, true);
+        out.extend(spellings(d, &[3, 3, 3], &seps, false));
+        out
+    }
+
+    fn bsn() -> Engine {
+        engine_with(&["nl_bsn"])
+    }
+
+    /// `payload`, 13 digits, with its NIR key.
+    fn nir(payload: &str) -> String {
+        let key = Checksum::Mod97Key.compute(payload.as_bytes()).unwrap();
+        format!("{payload}{}", String::from_utf8(key).unwrap())
+    }
+
+    fn nir_valid(d: &str) -> bool {
+        let n: u64 = d[..13].parse().unwrap();
+        let key: u64 = d[13..].parse().unwrap();
+        let month: u32 = d[3..5].parse().unwrap();
+        d.len() == 15
+            && (d.starts_with('1') || d.starts_with('2'))
+            && !(13..=19).contains(&month)
+            && !(43..=49).contains(&month)
+            && key == 97 - n % 97
+    }
+
+    const NIR_SIZES: [usize; 7] = [1, 2, 2, 2, 3, 3, 2];
+
+    fn nir_spellings(d: &str) -> Vec<String> {
+        spellings(d, &NIR_SIZES, &SPACES, true)
+    }
+
+    fn nir_engine() -> Engine {
+        engine_with(&["fr_nir"])
+    }
+
+    fn nino_valid(s: &str) -> bool {
+        let c: Vec<u8> = s
+            .bytes()
+            .filter(u8::is_ascii_alphanumeric)
+            .map(|b| b.to_ascii_uppercase())
+            .collect();
+        c.len() == 9
+            && c[..2].iter().all(u8::is_ascii_uppercase)
+            && c[2..8].iter().all(u8::is_ascii_digit)
+            && (b'A'..=b'D').contains(&c[8])
+            && !b"DFIQUV".contains(&c[0])
+            && !b"DFIOQUV".contains(&c[1])
+            && !["BG", "GB", "KN", "NK", "NT", "TN", "ZZ"]
+                .iter()
+                .any(|p| p.as_bytes() == &c[..2])
+    }
+
+    fn nino() -> Engine {
+        engine_with(&["uk_nino"])
+    }
+
+    /// The letters, digits and their positions of `s`, in upper case.
+    fn canon_of(s: &str) -> String {
+        s.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_uppercase()
+    }
+
+    /// Each spelling of one value is detected whole, keeps its shape, gets a valid
+    /// replacement that differs from it, and all spellings get the same replacement.
+    fn assert_spellings_replaced(
+        e: &Engine,
+        prefix: &str,
+        spellings: &[String],
+        valid: impl Fn(&str) -> bool,
+    ) {
+        let mut canon_out: Option<String> = None;
+        for s in spellings {
+            let text = format!("{prefix}{s}.");
+            let f = e.analyze(&text);
+            assert_eq!(f.len(), 1, "{s:?}");
+            assert_eq!(f[0].kind, Kind::Identifier);
+            assert_eq!(f[0].original, *s);
+            let r = &f[0].replacement;
+            assert_eq!(r.chars().count(), s.chars().count(), "{s:?}");
+            let sep_shape = |x: &str| -> String {
+                x.chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { 'x' } else { c })
+                    .collect()
+            };
+            assert_eq!(sep_shape(r), sep_shape(s), "{s:?}");
+            assert_eq!(shape(&canon_of(r)).len(), canon_of(s).len());
+            assert!(valid(&canon_of(r)), "{s:?} -> {r}");
+            assert_ne!(canon_of(r), canon_of(s));
+            match &canon_out {
+                None => canon_out = Some(canon_of(r)),
+                Some(c) => assert_eq!(&canon_of(r), c, "{s:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn new_checksums() {
+        // Widely used test numbers that pass the 11-proof.
+        for d in ["111222333", "123456782"] {
+            let b = d.as_bytes();
+            assert_eq!(
+                Checksum::Mod11Weighted.compute(&b[..8]).as_deref(),
+                Some(&b[8..])
+            );
+            assert!(bsn_valid(d));
+        }
+        // A weighted sum that leaves 10 has no check digit.
+        assert_eq!(Checksum::Mod11Weighted.compute(b"10000006"), None);
+        assert_eq!(Checksum::Mod11Weighted.compute(b"1000000A"), None);
+        // The example number of the description of the NIR, key 38.
+        assert_eq!(
+            Checksum::Mod97Key.compute(b"2550814168025").as_deref(),
+            Some(&b"38"[..])
+        );
+        // A payload divisible by 97 gets the key 97, one with the remainder 96 gets 01.
+        assert_eq!(
+            Checksum::Mod97Key.compute(b"0000000000097").as_deref(),
+            Some(&b"97"[..])
+        );
+        assert_eq!(
+            Checksum::Mod97Key.compute(b"0000000000096").as_deref(),
+            Some(&b"01"[..])
+        );
+        assert_eq!(Checksum::Mod97Key.compute(b"255081416802A"), None);
+        assert_eq!(Checksum::Mod11Weighted.len(), 1);
+        assert_eq!(Checksum::Mod97Key.len(), 2);
+    }
+
+    #[test]
+    fn bsn_detected_and_replaced() {
+        let e = bsn();
+        for d in ["111222333", "123456782"] {
+            assert_spellings_replaced(&e, "BSN ", &bsn_spellings(d), bsn_valid);
+        }
+        // On by default.
+        let found = ahv().analyze("BSN 1112.22.333 en 123 456 782");
+        assert_eq!(found.len(), 2);
+    }
+
+    #[test]
+    fn bsn_not_detected() {
+        let e = bsn();
+        for s in [
+            // The 11-proof fails.
+            "111222334",
+            "1112.22.334",
+            "123 456 783",
+            // The first digit is `0`, the 11-proof holds.
+            "012345672",
+            "012.345.672",
+            // Wrong length, or other groups.
+            "1112223330",
+            "11122233",
+            "11122.23.33",
+            "11 1222 333",
+            // Mixed separators, or `-` and `/`.
+            "1112.22 333",
+            "111-222-333",
+            "111/222/333",
+            // Next to a letter or a digit, or part of a longer number.
+            "A111222333",
+            "111222333B",
+            "1111222333",
+            "1112223331",
+            "1.111222333",
+            "111222333-5",
+        ] {
+            assert!(e.analyze(s).is_empty(), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn bsn_without_a_check_digit_gets_one() {
+        let c = compiled("nl_bsn");
+        // `10000006` leaves 10: no check digit.
+        let canon = b"100000060";
+        let mut out = canon.to_vec();
+        assert!(!c.has_check(&out));
+        c.make_checkable(&mut out, b"999999990");
+        assert_eq!(&out[..8], b"20000006");
+        assert!(c.has_check(&out));
+        // The first digit cannot move off a value that differs only there: it goes on to
+        // the second digit.
+        let mut out = canon.to_vec();
+        c.make_checkable(&mut out, b"200000060");
+        assert!(c.has_check(&out) && c.constraints_hold(&out));
+        assert_ne!(&out[..8], b"20000006");
+        // `9` moves to `0` only where that keeps the first digit allowed.
+        let mut out = b"900000030".to_vec();
+        assert!(!c.has_check(&out));
+        c.make_checkable(&mut out, b"111222333");
+        assert!(c.has_check(&out) && c.constraints_hold(&out));
+        assert_ne!(out[0], b'0');
+        let mut stream = pseudo().stream("id/nl_bsn", canon);
+        let replaced = c.replace_canonical(canon, &mut stream);
+        assert!(c.valid(&replaced));
+        assert_ne!(&replaced[..8], &canon[..8]);
+    }
+
+    #[test]
+    fn nir_detected_and_replaced() {
+        let e = nir_engine();
+        // Made-up numbers: men and women, months 01 to 12, 20 to 42 and 50 to 99, born
+        // in France and abroad.
+        for payload in [
+            "1850578006084",
+            "2930175123456",
+            "1003599012345",
+            "2885512345678",
+            "1000099999001",
+            "2412099101007",
+            "1774299350123",
+        ] {
+            assert_spellings_replaced(&e, "NIR : ", &nir_spellings(&nir(payload)), nir_valid);
+        }
+        // On by default.
+        assert_eq!(ahv().analyze(&nir("1850578006084")).len(), 1);
+        // The example number of the description of the NIR.
+        assert_eq!(e.analyze("2 55 08 14 168 025 38").len(), 1);
+    }
+
+    #[test]
+    fn nir_not_detected() {
+        let e = nir_engine();
+        let good = nir("1850578006084");
+        let mut bad_key = good.clone().into_bytes();
+        bad_key[14] = b'0' + (bad_key[14] - b'0' + 1) % 10;
+        let bad_key = String::from_utf8(bad_key).unwrap();
+        let mut cases = vec![
+            // The key does not match.
+            bad_key.clone(),
+            group(&bad_key, &NIR_SIZES, " "),
+            // Sex `0`, `3` and `9`; months 13, 19, 43 and 49; each with a valid key.
+            nir("0850578006084"),
+            nir("3850578006084"),
+            nir("9850578006084"),
+            nir("1851378006084"),
+            group(&nir("1851978006084"), &NIR_SIZES, " "),
+            nir("1854378006084"),
+            nir("2854978006084"),
+            // Wrong length.
+            format!("{good}1"),
+            good[..14].to_string(),
+            nir("185057800608"),
+            // Next to a letter or a digit, part of a longer number, other separators.
+            format!("A{good}"),
+            format!("{good}B"),
+            format!("9{good}"),
+            format!("1.{good}"),
+            format!("{good}-4"),
+            group(&good, &NIR_SIZES, "."),
+            group(&good, &NIR_SIZES, "-"),
+        ];
+        // Mixed group spaces.
+        let mut mixed = group(&good, &NIR_SIZES, " ");
+        mixed.replace_range(1..2, "\u{a0}");
+        cases.push(mixed);
+        for s in &cases {
+            assert!(e.analyze(s).is_empty(), "{s:?}");
+        }
+        // The months that are allowed next to the forbidden ones.
+        for month in ["12", "20", "42", "50", "00", "99"] {
+            let ok = nir(&format!("185{month}78006084"));
+            assert_eq!(e.analyze(&ok).len(), 1, "{month}");
+        }
+    }
+
+    #[test]
+    fn nino_off_by_default() {
+        for s in ["AB 12 34 56 C", "NINO AB123456C"] {
+            assert!(ahv().analyze(s).is_empty(), "{s}");
+        }
+    }
+
+    #[test]
+    fn nino_detected_when_enabled() {
+        let e = nino();
+        for (prefix, s) in [
+            ("NI number ", "AB 12 34 56 C"),
+            ("", "JG\u{a0}10\u{a0}32\u{a0}59\u{a0}A"),
+            ("", "ce\u{202f}98\u{202f}76\u{202f}54\u{202f}d"),
+            ("NINO: ", "AB123456C"),
+            ("National Insurance number ", "ZY987654B"),
+            ("national insurance no. ", "hl000000a"),
+            ("NI ", "WA123456D"),
+        ] {
+            assert_spellings_replaced(&e, prefix, &[s.to_string()], nino_valid);
+            let r = e.obfuscate(s);
+            if s.bytes().all(|b| !b.is_ascii_uppercase()) {
+                assert_eq!(r, r.to_lowercase(), "{s}");
+            }
+        }
+        // The spaced and the contiguous form get the same replacement.
+        let spaced = canon_of(&e.obfuscate("AB 12 34 56 C"));
+        let bare = e.obfuscate("NINO AB123456C");
+        assert_eq!(canon_of(bare.strip_prefix("NINO ").unwrap()), spaced);
+    }
+
+    #[test]
+    fn nino_not_detected() {
+        let e = nino();
+        let mut cases: Vec<String> = Vec::new();
+        // `QQ`, the prefix of example numbers.
+        cases.push("QQ 12 34 56 C".into());
+        for c in "DFIQUV".chars() {
+            cases.push(format!("{c}A 12 34 56 C"));
+        }
+        for c in "DFIOQUV".chars() {
+            cases.push(format!("A{c} 12 34 56 C"));
+        }
+        for p in ["BG", "GB", "KN", "NK", "NT", "TN", "ZZ"] {
+            cases.push(format!("{p} 12 34 56 C"));
+            cases.push(format!("NINO {}", p.to_lowercase() + "123456c"));
+        }
+        for c in 'E'..='Z' {
+            cases.push(format!("AB 12 34 56 {c}"));
+        }
+        cases.extend(
+            [
+                // Without a keyword, and with the keyword too far or inside a word.
+                "AB123456C",
+                "the NINO was written down long ago AB123456C",
+                "NINOS AB123456C",
+                // Wrong length.
+                "AB 12 34 5 C",
+                "AB 12 34 567 C",
+                "A 12 34 56 C",
+                "AB 12 34 56 CD",
+                "NINO AB1234567C",
+                // Next to a letter or a digit, other separators.
+                "XAB 12 34 56 C",
+                "AB 12 34 56 C1",
+                "1AB 12 34 56 C",
+                "AB-12-34-56-C",
+                "AB.12.34.56.C",
+                "AB 12\u{a0}34 56 C",
+            ]
+            .map(String::from),
+        );
+        for s in &cases {
+            assert!(e.analyze(s).is_empty(), "{s:?}");
+        }
+        // Every prefix the rules leave: 20 first letters, 19 second, less 7 pairs.
+        let allowed = (b'A'..=b'Z')
+            .flat_map(|a| (b'A'..=b'Z').map(move |b| [a, b]))
+            .filter(|p| {
+                let s = format!("{}{} 12 34 56 A", char::from(p[0]), char::from(p[1]));
+                e.analyze(&s).len() == 1
+            })
+            .count();
+        assert_eq!(allowed, 20 * 19 - 7);
+        assert_eq!(NINO_CONSTRAINTS.len(), 26 * 26 - allowed + 22);
+    }
+
     proptest! {
+        #[test]
+        fn random_bsn_replacement_is_valid(
+            first in 1u8..10,
+            rest in proptest::collection::vec(0u8..10, 7),
+            style in 0usize..9,
+        ) {
+            let mut d: Vec<u8> = std::iter::once(first).chain(rest).map(|x| b'0' + x).collect();
+            let check = Checksum::Mod11Weighted.compute(&d);
+            prop_assume!(check.is_some());
+            d.extend(check.unwrap());
+            let d = String::from_utf8(d).unwrap();
+            let s = bsn_spellings(&d).swap_remove(style);
+            let f = bsn().analyze(&s);
+            prop_assert_eq!(f.len(), 1);
+            let r = &f[0].replacement;
+            prop_assert_eq!(shape(r), shape(&s));
+            prop_assert!(bsn_valid(&digits(r)));
+            prop_assert_ne!(digits(r), d);
+            prop_assert_eq!(engine_with(&["nl_bsn"]).analyze(r).len(), 1);
+        }
+
+        #[test]
+        fn random_nir_replacement_is_valid(
+            sex in 1u8..3,
+            year in 0u32..100,
+            month in prop_oneof![0u32..13, 20u32..43, 50u32..100],
+            place in 0u32..100_000,
+            order in 0u32..1000,
+            style in 0usize..4,
+        ) {
+            let d = nir(&format!("{sex}{year:02}{month:02}{place:05}{order:03}"));
+            let s = nir_spellings(&d).swap_remove(style);
+            let f = nir_engine().analyze(&s);
+            prop_assert_eq!(f.len(), 1);
+            let r = &f[0].replacement;
+            prop_assert_eq!(shape(r), shape(&s));
+            prop_assert!(nir_valid(&digits(r)));
+            prop_assert_ne!(digits(r), d);
+            prop_assert_eq!(nir_engine().analyze(r).len(), 1);
+        }
+
+        #[test]
+        fn random_nino_replacement_is_valid(
+            a in proptest::sample::select(b"ABCEGHJKLMNOPRSTWXYZ".to_vec()),
+            b in proptest::sample::select(b"ABCEGHJKLMNPRSTWXYZ".to_vec()),
+            n in 0u32..1_000_000,
+            suffix in proptest::sample::select(b"ABCD".to_vec()),
+            style in 0usize..4,
+        ) {
+            let p = [a, b];
+            prop_assume!(!nino_prefix_excluded(a, b));
+            let d = format!("{}{n:06}{}", std::str::from_utf8(&p).unwrap(), char::from(suffix));
+            let s = match style {
+                3 => format!("NINO {d}"),
+                i => group(&d, &[2, 2, 2, 2, 1], SPACES[i]),
+            };
+            let f = nino().analyze(&s);
+            prop_assert_eq!(f.len(), 1);
+            let r = &f[0].replacement;
+            prop_assert!(nino_valid(r), "{}", r);
+            prop_assert_ne!(canon_of(r), d);
+            prop_assert_eq!(shape(&f[0].original).len(), shape(r).len());
+        }
+
         #[test]
         fn random_ahv_replacement_is_valid(
             seed in proptest::collection::vec(0u8..10, 9),

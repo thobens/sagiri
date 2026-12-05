@@ -311,7 +311,7 @@ parts that stay visible are the same.
 | Card number | The brand prefix (1 to 4 digits), the number of digits and the grouping. The check digit is valid | `4111 1111 1111 1111` → `4304 2320 3316 5444` |
 | IBAN | The country code, the length, the grouping, which positions hold letters or digits, and the case. The check digits are valid | `CH93 0076 2011 6238 5295 7` → `CH48 4928 7579 3361 5768 6` |
 | Phone number | `+`, the country code, the number of digits, the grouping and a trunk group `(0)` | `+41 79 123 45 67` → `+41 75 695 56 08` |
-| National identifier | Swiss AHV number: `756`, the number of digits, the grouping and the separators. The check digit is valid. US social security number (off by default, see [Configuration](#configuration)): the number of digits, the grouping and the separators; the replacement is a valid SSN (area not `000`, `666` or `9xx`, group not `00`, serial not `0000`). The same number gets the same replacement with any separators | `756.1234.5678.97` → `756.1802.8872.80` |
+| National identifier | Swiss AHV number: `756`, the number of digits, the grouping and the separators. The check digit is valid. Dutch BSN: the number of digits, the grouping and the separators; the replacement passes the 11-proof and does not start with `0`. French NIR: the number of digits, the grouping and the separators, nothing else: sex, year and month of birth and place of birth are replaced with the rest; the replacement starts with `1` or `2`, has a month that the NIR allows and a valid key. US social security number (off by default, see [Configuration](#configuration)): the number of digits, the grouping and the separators; the replacement is a valid SSN (area not `000`, `666` or `9xx`, group not `00`, serial not `0000`). UK National Insurance number (off by default): the grouping, the separators and the letter case; the replacement has an allocated prefix and a final letter `A` to `D`. The same number gets the same replacement with any separators, and a BSN with either grouping | `756.1234.5678.97` → `756.1802.8872.80`, `111222333` → `983056626`, `2 55 08 14 168 025 38` → `2 96 53 34 902 623 35` |
 | Term | The shape: length, case, spaces and punctuation inside the term | `Project Falcon` → `Olipumi Mesura` |
 
 IP addresses are written in canonical form, so their original spelling (leading zeros, a
@@ -478,8 +478,11 @@ before, or no longer.
   `xn--` form of the same name is replaced.
 - **Kinds that Sagiri does not know**: MAC addresses (`00:1a:2b:3c:4d:5e`), secrets and
   tokens outside a URL (`Authorization: Bearer abc123def456`), person names, UUIDs, and
-  national identifiers other than the Swiss AHV number and the US social security number,
-  such as the Dutch BSN, the French NIR or the UK National Insurance number.
+  national identifiers other than the Swiss AHV number, the Dutch BSN, the French NIR, the
+  US social security number and the UK National Insurance number, such as the German
+  tax ID, the Swedish personnummer, the Spanish DNI or the Italian codice fiscale. A
+  French NIR of a person born in Corsica (`2A` or `2B` in place of the department digits)
+  is not replaced either.
 - **A US social security number with the default settings.** It has no check digit, so
   any `ddd-dd-dddd` with valid fields matches, which also covers some order and reference
   numbers. It is replaced once `us_ssn` is in `[identifiers] enabled` (see
@@ -487,9 +490,15 @@ before, or no longer.
   `219099999`, is replaced only when `SSN`, `SSNs`, `social security`, `social security
   number` or `social security no` ends at most 16 characters before it, as in
   `SSN: 219099999`.
-- **An identifier with other separators or next to other digits**: an AHV number with `-`
-  or `/` between its groups or with two kinds of separator (`756.1234-5678.97`), and an AHV
-  number or SSN directly after `<digit>.` or `<digit>-`, or directly before `.<digit>` or
+- **A UK National Insurance number with the default settings.** It has no check
+  character, so other codes of its shape match too. It is replaced once `uk_nino` is in
+  `[identifiers] enabled`. Even then a number without spaces, such as `AB123456C`, is
+  replaced only when `NINO`, `NI`, `NI number`, `NI no`, `national insurance`, `national
+  insurance number` or `national insurance no` ends at most 16 characters before it, as
+  in `NINO: AB123456C`.- **An identifier with other separators or next to other digits**: an AHV number or BSN
+  with `-` or `/` between its groups, a NIR or National Insurance number with anything
+  but a group space, any identifier with two kinds of separator (`756.1234-5678.97`), and
+  an identifier directly after `<digit>.` or `<digit>-`, or directly before `.<digit>` or
   `-<digit>`, where it looks like part of a longer number (`1.756.1234.5678.97`,
   `12-219-09-9999`).
 
@@ -822,10 +831,12 @@ enabled = ["ch_ahv", "us_ssn"]
   `iban`, `phone` and `identifier`. `identifier = false` switches off every identifier
   format.
 - `[identifiers] enabled` lists the identifier formats to run: `ch_ahv` (the Swiss AHV
-  number, on by default) and `us_ssn` (the US social security number, off by default).
-  Without the key, the formats that are on by default run; an empty list runs none. The
-  SSN is off by default because it has no check digit: any `ddd-dd-dddd` with valid
-  fields matches, which also covers some order and reference numbers. An unknown name is
+  number), `nl_bsn` (the Dutch BSN) and `fr_nir` (the French NIR), on by default, and
+  `us_ssn` (the US social security number) and `uk_nino` (the UK National Insurance
+  number), off by default. Without the key, the formats that are on by default run; an
+  empty list runs none. The SSN is off by default because it has no check digit: any
+  `ddd-dd-dddd` with valid fields matches, which also covers some order and reference
+  numbers. The National Insurance number has no check character either. An unknown name is
   an error that names its position, such as `identifiers.enabled[0]`.
 - `[[identifiers.custom]]` describes a custom identifier format, such as an employee,
   customer, contract or asset number (see below).

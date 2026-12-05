@@ -1,7 +1,7 @@
 ---
 id: "0092"
 title: Built-in formats for the Dutch BSN, the French NIR and the UK National Insurance number
-status: todo
+status: done
 depends_on: ["0090"]
 ---
 

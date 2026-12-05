@@ -1,5 +1,5 @@
-//! Golden vectors for the identifier rule (tickets 0090 and 0091), under `sagiri/v1` and
-//! `sagiri/v2`. Test key: bytes 0x00..=0x1f.
+//! Golden vectors for the identifier rule (tickets 0090, 0091 and 0092), under
+//! `sagiri/v1` and `sagiri/v2`. Test key: bytes 0x00..=0x1f.
 //!
 //! Changing any expected value here is a breaking change: every user's replacements change.
 
@@ -126,6 +126,96 @@ fn custom_vectors_v2() {
             ("EMP000000", "EMP945840"),
             ("emp-987651", "emp-784397"),
             ("CT AB 1234", "CT AB 5988"),
+        ],
+    );
+}
+
+/// The formats of ticket 0092: the Dutch BSN, the French NIR and the UK National
+/// Insurance number.
+fn national_engine(scheme: Scheme) -> Engine {
+    let key = Key::from_bytes(std::array::from_fn(|i| i as u8)).with_scheme(scheme);
+    let ids = ["nl_bsn", "fr_nir", "uk_nino"].map(String::from);
+    Engine::new(
+        Pseudonymizer::new(&key),
+        vec![Box::new(IdentifierRule::new(Some(&ids), &[]).unwrap())],
+    )
+}
+
+fn check_national(scheme: Scheme, cases: &[(&str, &str)]) {
+    let e = national_engine(scheme);
+    for (input, want) in cases {
+        assert_eq!(e.obfuscate(input), *want, "{scheme}: {input}");
+    }
+}
+
+#[test]
+fn bsn_vectors_v1() {
+    check_national(
+        Scheme::V1,
+        &[
+            ("111222333", "983056626"),
+            ("1234.56.782", "2622.09.421"),
+            ("999 999 990", "940 361 000"),
+        ],
+    );
+}
+
+#[test]
+fn nir_vectors_v1() {
+    check_national(
+        Scheme::V1,
+        &[
+            ("2 55 08 14 168 025 38", "2 96 53 34 902 623 35"),
+            ("185057800608491", "181055024539858"),
+            ("2 93 01 75 123 456 52", "2 62 25 03 405 709 36"),
+        ],
+    );
+}
+
+#[test]
+fn nino_vectors_v1() {
+    check_national(
+        Scheme::V1,
+        &[
+            ("AB 12 34 56 C", "PH 23 16 62 B"),
+            ("NINO: JG103259A", "NINO: BS015520B"),
+            ("ce 98 76 54 d", "aa 68 82 96 b"),
+        ],
+    );
+}
+
+#[test]
+fn bsn_vectors_v2() {
+    check_national(
+        Scheme::V2,
+        &[
+            ("111222333", "948058031"),
+            ("1234.56.782", "4079.27.943"),
+            ("999 999 990", "556 843 861"),
+        ],
+    );
+}
+
+#[test]
+fn nir_vectors_v2() {
+    check_national(
+        Scheme::V2,
+        &[
+            ("2 55 08 14 168 025 38", "1 53 86 42 596 563 07"),
+            ("185057800608491", "284633003795825"),
+            ("2 93 01 75 123 456 52", "2 69 40 99 038 106 30"),
+        ],
+    );
+}
+
+#[test]
+fn nino_vectors_v2() {
+    check_national(
+        Scheme::V2,
+        &[
+            ("AB 12 34 56 C", "LT 30 30 07 B"),
+            ("NINO: JG103259A", "NINO: RN077155B"),
+            ("ce 98 76 54 d", "te 60 80 76 b"),
         ],
     );
 }
