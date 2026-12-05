@@ -335,8 +335,8 @@ before, or no longer.
   short host label, a known list of names or a national identifier (an SSN has fewer than
   a billion values; a French NIR has about 10^12, but once sex, year and month of birth
   and the department are known or guessed, about a million remain), that finds the
-  original. With the key file the same works without the
-  user's help, so the key file is as sensitive as the values it protects.
+  original. With the key file the same works without the user's help, so the key file is
+  as sensitive as the values it protects.
 
 ### What is not replaced
 
