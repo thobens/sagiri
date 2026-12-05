@@ -116,6 +116,9 @@ Read this file before starting any ticket. It holds everything the tickets share
 | [0087](0087-pkgbuild-checked-before-publication.md) | Build the package from the PKGBUILD before the release is published | 0086 |
 | [0088](0088-tray-menu-with-version.md) | Menu on the tray icon that shows the version | 0039 |
 | [0089](0089-core-docs-brought-up-to-date.md) | Bring the `sagiri-core` documentation up to date and test its examples | 0037, 0080 |
+| [0090](0090-identifier-formats.md) | Identifier rule driven by format descriptions, with the Swiss AHV number and the US SSN | 0089 |
+| [0091](0091-custom-identifier-formats.md) | Identifier formats of the user's own in the config | 0090 |
+| [0092](0092-more-national-identifiers.md) | Built-in formats for the Dutch BSN, the French NIR and the UK National Insurance number | 0090 |
 
 Order of the MVP tickets: 0001 → 0002 → 0003 are strictly sequential. After 0003, the
 tickets 0004, 0008 and 0009 are independent of each other. After 0004, the tickets 0005 and
@@ -246,6 +249,15 @@ tickets 0081 to 0087, and may run in any order:
   line each in `CLAUDE.md` and the "Checks" section of the user-facing `README.md`.
 - Expected trivial merge conflict: the user-facing `README.md`.
 
+Order of the tickets from 0090 on:
+
+- 0090 adds `Kind::Identifier` and the rule `rules/ident.rs`, which reads format
+  descriptions, with the Swiss AHV number and the US SSN as built-in formats. It follows
+  0089 so that its new public items are checked by `tests/doc_examples.rs`.
+- 0091 and 0092 both need 0090 and are independent of each other. Both touch
+  `rules/ident.rs`, `golden_ident.rs`, the user-facing `README.md` and `guarantees.md`;
+  expect merge conflicts there if they run in parallel.
+
 This file already describes the state after all of these tickets (layout, pinned API, files,
 crates, workflows). A ticket from 0014 on edits the user-facing `README.md` and `CLAUDE.md`
 where its scope says so, and leaves this file alone.
@@ -316,6 +328,7 @@ crates/sagiri-core/           library: detection and pseudonymization, no termin
   src/rules/iban.rs           0008
   src/rules/phone.rs          0009
   src/rules/term.rs           0012
+  src/rules/ident.rs          0090  identifier formats; 0091 custom formats, 0092 more built-ins
   src/config.rs               0012  0018 adds the [session] table
   tests/doc_examples.rs       0089  every public function has an example
 crates/sagiri/                library `sagiri` and three binaries
@@ -401,7 +414,7 @@ impl DetStream {
 }
 
 // rule.rs
-pub enum Kind { Term, Url, Email, Ipv4, Ipv6, Hostname, PaymentCard, Iban, Phone }
+pub enum Kind { Term, Url, Email, Ipv4, Ipv6, Hostname, PaymentCard, Iban, Phone, Identifier } // 0090: Identifier
 pub trait Rule: Send + Sync {
     fn kind(&self) -> Kind;
     /// Byte ranges in `text` that this rule wants to replace. Already validated.
@@ -450,7 +463,7 @@ pub fn default_rules() -> Vec<Box<dyn Rule>>;
 ```
 
 `default_rules()` returns the rules in this order, which is also the order of `Kind`:
-term, url, email, ipv4, ipv6, hostname, payment_card, iban, phone. A ticket adds its rule at
+term, url, email, ipv4, ipv6, hostname, payment_card, iban, phone, identifier. A ticket adds its rule at
 its position in that order.
 
 ### Binary crate API (pinned; tickets 0014 to 0025 implement it)
@@ -715,7 +728,11 @@ Rules for the two crates added from ticket 0020 on:
 - MAC addresses
 - Secrets: API keys, tokens, JWTs, private keys
 - National-format phone numbers with a configurable default region
-- National identifiers (AHV, SSN, …)
+- National identifiers that need a constraint kind the identifier rule of ticket 0090 does
+  not have: German Steuer-ID (repeated digits), numbers that start with a birth date
+  (Swedish personnummer), Spanish DNI/NIE, Italian codice fiscale, Corsican NIR
+- Card and IBAN replacement on the shared replacement step of the identifier rule
+  (ticket 0090), only if every golden vector stays identical; detection stays as it is
 - Person names: dictionary first, NER as a spike
 - Prefix-preserving IP mode and CIDR-aware mapping
 - Optional obfuscation of URL paths
