@@ -25,25 +25,41 @@ a format in the config instead of asking for a new rule.
   [[identifiers.custom]]
   id = "acme_employee"      # [a-z0-9_]{1,32}, unique, not the id of a built-in format
   pattern = "EMP-######"    # '#' digit, 'A' upper-case letter, '?' letter or digit,
-                            # '\' escapes the next character; anything else is literal
-  separators = ["-", ""]    # optional; "" allows the contiguous form; default [""]
-  checksum = "luhn"         # optional; a name from the Checksum enum; default "none"
+                            # ' ', '-', '.', '/' group boundary, '\A' the literal letter
+                            # A; any other ASCII letter or digit is literal
+  separators = ["-", ""]    # optional; "" allows the contiguous form; default: the
+                            # boundary character of the pattern, or [""] without one
+  checksum = "luhn"         # optional; "none", "gs1_mod10" or "luhn"; default "none"
   keep = 0                  # optional; leading non-literal positions kept; default 0
   keywords = []             # optional; with no checksum, the contiguous form is detected
                             # only after one of these words (as `bare` in 0090)
   ```
 
-- In `pattern`, a space marks a group boundary: `"756 #### #### ##"` is the AHV format with
-  groups 3-4-4-2. Without spaces the pattern is one group.
+- In `pattern`, a space, `-`, `.` or `/` is a group boundary, not a literal:
+  `"756 #### #### ##"` and `"756.####.####.##"` are both the AHV format with groups
+  3-4-4-2, and `"EMP-######"` has the groups `EMP` and `######`. Without a boundary
+  character the pattern is one group. Which separators a value may use between groups
+  comes from `separators` only, one style per value as in 0090: with
+  `separators = ["-", ""]`, `"EMP-######"` matches `EMP-123456` and `EMP123456`. When
+  `separators` is omitted, the default is the boundary character the pattern uses (a
+  space meaning the group spaces), or `[""]` if the pattern has none.
+- Literals are ASCII letters or digits only. `\` is valid only before `A` (`\A` is the
+  literal letter `A`); a literal backslash is not allowed.
 - Every custom format runs when `[rules] identifier` is on; `enabled` applies to built-in
   formats only.
 - Checksums are the closed `Checksum` enum of 0090, with every algorithm it has at this
-  point. The config never defines arithmetic.
+  point, plus `Checksum::Luhn`, added by this ticket: the last digit is the Luhn check
+  digit over all digit positions; digits only. It reuses the Luhn routine of
+  `rules/card.rs`. Config names: `none`, `gs1_mod10`, `luhn`. The config never defines
+  arithmetic.
 - Validation, each a `ConfigError::Invalid` that names the key
   (`identifiers.custom[2].pattern`) and a fixed text, never a value from the file:
   - `id` malformed, duplicate, or equal to a built-in id;
   - `pattern` empty, longer than 64 characters, with no `#`, `A` or `?`, with fewer than
     6 non-literal positions, or with a trailing `\`;
+  - `pattern` with `\` before any character other than `A`; a character that is neither
+    an ASCII letter or digit nor a pattern character; a boundary at the start or end;
+    more than one kind of boundary character (`"AB-##.##"`); two boundaries in a row;
   - `separators` with an entry other than `""`, `"-"`, `"."`, `"/"`, `" "`;
   - unknown `checksum`, or a checksum that does not fit the pattern (for example
     `luhn` on a pattern with letters);
