@@ -177,9 +177,9 @@ fn nino_vectors_v1() {
     check_national(
         Scheme::V1,
         &[
-            ("AB 12 34 56 C", "PH 23 16 62 B"),
-            ("NINO: JG103259A", "NINO: BS015520B"),
-            ("ce 98 76 54 d", "aa 68 82 96 b"),
+            ("AB 12 34 56 C", "YS 48 19 57 B"),
+            ("NINO: JG103259A", "NINO: YX898287B"),
+            ("ce 98 76 54 d", "yp 89 44 78 c"),
         ],
     );
 }
@@ -213,9 +213,9 @@ fn nino_vectors_v2() {
     check_national(
         Scheme::V2,
         &[
-            ("AB 12 34 56 C", "LT 30 30 07 B"),
-            ("NINO: JG103259A", "NINO: RN077155B"),
-            ("ce 98 76 54 d", "te 60 80 76 b"),
+            ("AB 12 34 56 C", "ON 91 68 94 D"),
+            ("NINO: JG103259A", "NINO: PY382320A"),
+            ("ce 98 76 54 d", "cj 55 73 32 c"),
         ],
     );
 }

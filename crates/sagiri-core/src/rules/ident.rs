@@ -27,6 +27,10 @@ pub enum Pos {
     Letter,
     /// An ASCII letter or digit.
     Alnum,
+    /// An ASCII letter from the first to the last, both upper case, in either case in the
+    /// text: `LetterIn('A', 'D')` is one of `A`, `B`, `C`, `D`. Drawn with `below(n)` for
+    /// the `n` letters of the range.
+    LetterIn(char, char),
     /// This ASCII letter or digit, kept in the replacement. A letter matches in either
     /// case.
     Lit(char),
@@ -415,9 +419,10 @@ pub const NL_BSN_333: IdFormat = IdFormat {
 /// and a two-digit key ([`Checksum::Mod97Key`]), in groups of 1, 2, 2, 2, 3, 3 and 2
 /// (`1 85 05 78 006 084 36`), joined by a group space or standing together. The first
 /// digit (sex) is `1` or `2`. The month (fourth and fifth digit) is `00` to `12`, `20` to
-/// `42` or `50` to `99`, the values of the INSEE description of the number: `01` to `12`,
-/// and the others where the civil status is incomplete. Numbers of people born in Corsica
-/// (`2A`, `2B`) are not detected. On by default.
+/// `42` or `50` to `99`: `01` to `12`, and the others where the civil status is
+/// incomplete. These values are taken from the DGFiP "Nomenclature des codes, annexe 2 :
+/// NIR" (January 2023), which reproduces the rules of the INSEE register. Numbers of
+/// people born in Corsica (`2A`, `2B`) are not detected. On by default.
 pub const FR_NIR: IdFormat = IdFormat {
     id: Cow::Borrowed("fr_nir"),
     custom: false,
@@ -460,17 +465,6 @@ pub const FR_NIR: IdFormat = IdFormat {
     ]),
     bare: Bare::Always,
     keep: 0,
-};
-
-/// The letters `A` to `Z`, one after the other.
-const LETTERS: [u8; 26] = {
-    let mut out = [0u8; 26];
-    let mut i = 0;
-    while i < 26 {
-        out[i] = b'A' + i as u8;
-        i += 1;
-    }
-    out
 };
 
 /// Every pair of letters, `AA`, `AB`, … `ZZ`, one after the other.
@@ -536,18 +530,15 @@ const NINO_EXCLUDED_PREFIXES: usize = {
     n
 };
 
-/// The letters after `D`, which never end a UK National Insurance number.
-const NINO_EXCLUDED_SUFFIXES: usize = 26 - 4;
-
 /// The constraints of the UK National Insurance number: one *not equal* per excluded
 /// prefix, all on positions 0 and 1 so that the fields of two constraints never overlap
-/// partly, then one per excluded final letter.
-const NINO_CONSTRAINTS: [Constraint; NINO_EXCLUDED_PREFIXES + NINO_EXCLUDED_SUFFIXES] = {
+/// partly.
+const NINO_CONSTRAINTS: [Constraint; NINO_EXCLUDED_PREFIXES] = {
     const UNSET: Constraint = Constraint::NotEqual {
         at: 0..0,
         value: "",
     };
-    let mut out = [UNSET; NINO_EXCLUDED_PREFIXES + NINO_EXCLUDED_SUFFIXES];
+    let mut out = [UNSET; NINO_EXCLUDED_PREFIXES];
     let mut n = 0;
     let mut i = 0;
     while i < 26 * 26 {
@@ -560,15 +551,6 @@ const NINO_CONSTRAINTS: [Constraint; NINO_EXCLUDED_PREFIXES + NINO_EXCLUDED_SUFF
         }
         i += 1;
     }
-    let mut c = 26 - NINO_EXCLUDED_SUFFIXES;
-    while c < 26 {
-        out[n] = Constraint::NotEqual {
-            at: 8..9,
-            value: ascii_at(&LETTERS, c, 1),
-        };
-        n += 1;
-        c += 1;
-    }
     out
 };
 
@@ -576,9 +558,11 @@ const NINO_CONSTRAINTS: [Constraint; NINO_EXCLUDED_PREFIXES + NINO_EXCLUDED_SUFF
 /// in groups of 2, 2, 2, 2 and 1 (`AB 12 34 56 C`), joined by a group space or standing
 /// together. The first letter is not `D`, `F`, `I`, `Q`, `U` or `V`, the second not `D`,
 /// `F`, `I`, `O`, `Q`, `U` or `V`, and the prefixes `BG`, `GB`, `KN`, `NK`, `NT`, `TN` and
-/// `ZZ` are not allocated. There is no check character, so the contiguous form is
-/// detected only after a keyword such as `NINO`. Off by default: other codes of this
-/// shape match as well.
+/// `ZZ` are not allocated. The final letter is a [`Pos::LetterIn`], so a replacement
+/// never has to be drawn again for it. There is no check character, so the contiguous
+/// form is detected only after a keyword: `NINO`, `NI number`, `NI no`, `national
+/// insurance`, `national insurance number` or `national insurance no`. Off by default:
+/// other codes of this shape match as well.
 pub const UK_NINO: IdFormat = IdFormat {
     id: Cow::Borrowed("uk_nino"),
     custom: false,
@@ -587,7 +571,7 @@ pub const UK_NINO: IdFormat = IdFormat {
         Cow::Borrowed(&[D, D]),
         Cow::Borrowed(&[D, D]),
         Cow::Borrowed(&[D, D]),
-        Cow::Borrowed(&[Pos::Letter]),
+        Cow::Borrowed(&[Pos::LetterIn('A', 'D')]),
     ]),
     separators: Separators {
         between: Cow::Borrowed(&[Sep::Space]),
@@ -598,7 +582,6 @@ pub const UK_NINO: IdFormat = IdFormat {
     constraints: Cow::Borrowed(&NINO_CONSTRAINTS),
     bare: Bare::AfterKeyword(Cow::Borrowed(&[
         Cow::Borrowed("NINO"),
-        Cow::Borrowed("NI"),
         Cow::Borrowed("NI number"),
         Cow::Borrowed("NI no"),
         Cow::Borrowed("national insurance"),
@@ -642,6 +625,11 @@ fn pos_pattern(p: Pos) -> String {
     match p {
         Pos::Digit => "[0-9]".to_string(),
         Pos::Letter => "[A-Za-z]".to_string(),
+        Pos::LetterIn(first, last) => format!(
+            "[{first}-{last}{}-{}]",
+            first.to_ascii_lowercase(),
+            last.to_ascii_lowercase()
+        ),
         Pos::Alnum => "[0-9A-Za-z]".to_string(),
         Pos::Lit(c) if c.is_ascii_alphabetic() => {
             format!("[{}{}]", c.to_ascii_uppercase(), c.to_ascii_lowercase())
@@ -802,12 +790,18 @@ impl Compiled {
         })
     }
 
+    /// True if a value of `style` is detected only after a keyword.
+    fn needs_keyword(&self, style: Style) -> bool {
+        style == Style::Contiguous && matches!(self.format.bare, Bare::AfterKeyword(_))
+    }
+
     /// One draw of every drawn position from `stream`, left to right.
     fn draw(&self, out: &mut [u8], stream: &mut DetStream) {
         for &i in &self.drawn {
             out[i] = match self.positions[i] {
                 Pos::Digit => b'0' + stream.below(10) as u8,
                 Pos::Letter => b'A' + stream.below(26) as u8,
+                p @ Pos::LetterIn(first, _) => first as u8 + stream.below(radix(p) as u64) as u8,
                 Pos::Alnum => alnum(stream.below(36) as u8),
                 Pos::Lit(_) => out[i],
             };
@@ -936,6 +930,7 @@ fn radix(p: Pos) -> u128 {
     match p {
         Pos::Digit => 10,
         Pos::Letter => 26,
+        Pos::LetterIn(first, last) => u128::from(last as u8 - first as u8) + 1,
         Pos::Alnum => 36,
         Pos::Lit(_) => 1,
     }
@@ -956,6 +951,7 @@ fn decode(mut n: u128, classes: &[Pos]) -> Vec<u8> {
         *slot = match p {
             Pos::Digit => b'0' + d,
             Pos::Letter => b'A' + d,
+            Pos::LetterIn(first, _) => first as u8 + d,
             Pos::Alnum => alnum(d),
             Pos::Lit(c) => c.to_ascii_uppercase() as u8,
         };
@@ -968,6 +964,7 @@ fn next_in_class(p: Pos, c: u8) -> u8 {
     match p {
         Pos::Digit => b'0' + (c - b'0' + 1) % 10,
         Pos::Letter => b'A' + (c - b'A' + 1) % 26,
+        Pos::LetterIn(first, _) => first as u8 + (c - first as u8 + 1) % radix(p) as u8,
         Pos::Alnum => {
             let n = if c.is_ascii_digit() {
                 c - b'0'
@@ -1465,14 +1462,21 @@ impl Rule for IdentifierRule {
     fn replace(&self, original: &str, ctx: &Context<'_>) -> String {
         // The first format in the order of the rule (that of `BUILTIN`, then the formats
         // of the user's own) whose groups, literals, constraints and checksum accept
-        // `original` decides the domain, whichever format detected the value and whether
-        // a keyword stood before it. Where two formats accept the same value, that order
-        // chooses its replacement, so the order of `BUILTIN` is part of the compatibility
-        // contract.
-        let Some((c, style)) = self
-            .formats
-            .iter()
-            .find_map(|c| c.style_of(original).map(|s| (c, s)))
+        // `original` without a keyword decides the domain; only if none does, the first
+        // that accepts it after a keyword (the contiguous form of a format with
+        // `Bare::AfterKeyword`). That holds whichever format detected the value and
+        // whether a keyword stood before it, so a contiguous BSN stays a BSN with
+        // `us_ssn` enabled, and gets the digits of its separated forms. Where two formats
+        // accept the same value alike, that order chooses its replacement, so the order
+        // of `BUILTIN` is part of the compatibility contract.
+        let accepting = || {
+            self.formats
+                .iter()
+                .filter_map(|c| c.style_of(original).map(|s| (c, s)))
+        };
+        let Some((c, style)) = accepting()
+            .find(|(c, s)| !c.needs_keyword(*s))
+            .or_else(|| accepting().next())
         else {
             return original.to_string();
         };
@@ -1586,6 +1590,10 @@ mod tests {
             for p in &c.positions {
                 if let Pos::Lit(l) = p {
                     assert!(l.is_ascii_alphanumeric(), "{}", f.id);
+                }
+                if let Pos::LetterIn(first, last) = p {
+                    assert!(first.is_ascii_uppercase() && last.is_ascii_uppercase());
+                    assert!(first < last, "{}", f.id);
                 }
             }
         }
@@ -2718,6 +2726,50 @@ mod tests {
     }
 
     #[test]
+    fn letter_in_a_range() {
+        let p = Pos::LetterIn('A', 'D');
+        assert_eq!(radix(p), 4);
+        assert_eq!(pos_pattern(p), "[A-Da-d]");
+        assert_eq!(decode(3, &[p]), b"D");
+        assert_eq!(next_in_class(p, b'D'), b'A');
+        assert_eq!(next_in_class(p, b'B'), b'C');
+        let c = compiled("uk_nino");
+        let mut stream = pseudo().stream("id/uk_nino", b"AB123456C");
+        let mut out = b"AB123456C".to_vec();
+        for _ in 0..200 {
+            c.draw(&mut out, &mut stream);
+            assert!((b'A'..=b'D').contains(&out[8]), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn bsn_with_ssn_enabled_stays_a_bsn() {
+        let both = engine_with(&["us_ssn", "nl_bsn"]);
+        let alone = bsn();
+        for d in ["111222333", "123456782"] {
+            let want = digits(&alone.obfuscate(d));
+            for s in bsn_spellings(d) {
+                let r = both.obfuscate(&s);
+                assert!(bsn_valid(&digits(&r)), "{s:?} -> {r}");
+                assert_eq!(digits(&r), want, "{s:?}");
+            }
+            // Also after an SSN keyword, where both formats detect it.
+            let r = both.obfuscate(&format!("SSN {d}"));
+            assert_eq!(r, format!("SSN {want}"));
+        }
+        // A contiguous SSN that is no BSN is still replaced as an SSN.
+        let ssn_only = ssn();
+        assert_eq!(
+            both.obfuscate("SSN: 123456789"),
+            ssn_only.obfuscate("SSN: 123456789")
+        );
+        assert_eq!(
+            both.obfuscate("078-05-1120"),
+            ssn_only.obfuscate("078-05-1120")
+        );
+    }
+
+    #[test]
     fn nir_detected_and_replaced() {
         let e = nir_engine();
         // Made-up numbers: men and women, months 01 to 12, 20 to 42 and 50 to 99, born
@@ -2802,7 +2854,7 @@ mod tests {
             ("NINO: ", "AB123456C"),
             ("National Insurance number ", "ZY987654B"),
             ("national insurance no. ", "hl000000a"),
-            ("NI ", "WA123456D"),
+            ("NI no ", "WA123456D"),
         ] {
             assert_spellings_replaced(&e, prefix, &[s.to_string()], nino_valid);
             let r = e.obfuscate(s);
@@ -2841,6 +2893,7 @@ mod tests {
                 "AB123456C",
                 "the NINO was written down long ago AB123456C",
                 "NINOS AB123456C",
+                "NI AB123456C",
                 // Wrong length.
                 "AB 12 34 5 C",
                 "AB 12 34 567 C",
@@ -2869,7 +2922,7 @@ mod tests {
             })
             .count();
         assert_eq!(allowed, 20 * 19 - 7);
-        assert_eq!(NINO_CONSTRAINTS.len(), 26 * 26 - allowed + 22);
+        assert_eq!(NINO_CONSTRAINTS.len(), 26 * 26 - allowed);
     }
 
     proptest! {

@@ -333,7 +333,9 @@ before, or no longer.
   key, for example by sending a document that is obfuscated and sent back, can obfuscate a
   guess and compare the result. For small spaces, such as an address in `192.168/16`, a
   short host label, a known list of names or a national identifier (an SSN has fewer than
-  a billion values), that finds the original. With the key file the same works without the
+  a billion values; a French NIR has about 10^12, but once sex, year and month of birth
+  and the department are known or guessed, about a million remain), that finds the
+  original. With the key file the same works without the
   user's help, so the key file is as sensitive as the values it protects.
 
 ### What is not replaced
@@ -493,9 +495,10 @@ before, or no longer.
 - **A UK National Insurance number with the default settings.** It has no check
   character, so other codes of its shape match too. It is replaced once `uk_nino` is in
   `[identifiers] enabled`. Even then a number without spaces, such as `AB123456C`, is
-  replaced only when `NINO`, `NI`, `NI number`, `NI no`, `national insurance`, `national
+  replaced only when `NINO`, `NI number`, `NI no`, `national insurance`, `national
   insurance number` or `national insurance no` ends at most 16 characters before it, as
-  in `NINO: AB123456C`.- **An identifier with other separators or next to other digits**: an AHV number or BSN
+  in `NINO: AB123456C`.
+- **An identifier with other separators or next to other digits**: an AHV number or BSN
   with `-` or `/` between its groups, a NIR or National Insurance number with anything
   but a group space, any identifier with two kinds of separator (`756.1234-5678.97`), and
   an identifier directly after `<digit>.` or `<digit>-`, or directly before `.<digit>` or
@@ -809,9 +812,10 @@ terms = ["Acme Corp", "Project Falcon"]
 [rules]
 phone = false
 
-# The identifier formats to run. Without this table: the formats on by default.
+# The identifier formats to run. Without this table: the formats on by default
+# (ch_ahv, nl_bsn, fr_nir). A list replaces them: here the SSN is added.
 [identifiers]
-enabled = ["ch_ahv", "us_ssn"]
+enabled = ["ch_ahv", "nl_bsn", "fr_nir", "us_ssn"]
 ```
 
 - `allow` entries are exact values (case-insensitive; IP addresses compare as addresses),
