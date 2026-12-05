@@ -333,9 +333,8 @@ before, or no longer.
   key, for example by sending a document that is obfuscated and sent back, can obfuscate a
   guess and compare the result. For small spaces, such as an address in `192.168/16`, a
   short host label, a known list of names or a national identifier (an SSN has fewer than
-  a billion values), that finds the original. With the key file
-  the same works without the user's help, so the key file is as sensitive as the values it
-  protects.
+  a billion values), that finds the original. With the key file the same works without the
+  user's help, so the key file is as sensitive as the values it protects.
 
 ### What is not replaced
 
