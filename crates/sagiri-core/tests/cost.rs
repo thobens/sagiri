@@ -11,6 +11,7 @@ use sagiri_core::key::{Key, Scheme};
 use sagiri_core::pseudo::Pseudonymizer;
 use sagiri_core::rule::Rule;
 use sagiri_core::rules::default_rules;
+use sagiri_core::rules::ident::IdentifierRule;
 use sagiri_core::rules::term::TermRule;
 
 const SIZE: usize = 400_000;
@@ -351,6 +352,58 @@ fn terms_overlapping_themselves_finish_under_v2() {
             assert_eq!(found.len(), (text.len() - term.len()) / 2 + 1, "{name}");
         } else {
             assert!(found.is_empty(), "{name}");
+        }
+    }
+}
+
+/// Long runs of digit groups that the identifier formats nearly match (ticket 0090), with
+/// every built-in format on. A rejected match is searched again from its next character,
+/// which stays linear because every pattern has a fixed length.
+#[test]
+fn identifier_digit_groups_finish() {
+    let mut rules: Vec<Box<dyn Rule>> = default_rules();
+    let ids = ["ch_ahv", "us_ssn"].map(String::from);
+    let last = rules.len() - 1;
+    rules[last] = Box::new(IdentifierRule::new(&ids).unwrap());
+    let key = Key::from_bytes(std::array::from_fn(|i| i as u8));
+    let e = Engine::new(Pseudonymizer::new(&key), rules);
+    let cases = [
+        ("digits", build("", "7", ""), None),
+        (
+            "ssn groups joined by hyphens",
+            build("", "219-09-", "9999"),
+            None,
+        ),
+        (
+            "ahv groups joined by dots",
+            build("", "756.1234.", "5678.97"),
+            None,
+        ),
+        (
+            "digit groups joined by spaces",
+            build("", "756 1234 ", ""),
+            None,
+        ),
+        ("ssn keywords", build("", "SSN 1", ""), None),
+        (
+            "ssns between spaces",
+            build("", "219 09 9999 ", ""),
+            Some("219 09 9999"),
+        ),
+        (
+            "ahv numbers between commas",
+            build("", "756.1234.5678.97,", ""),
+            Some("756.1234.5678.97"),
+        ),
+    ];
+    for (name, text, replaced) in cases {
+        let t = Instant::now();
+        let out = e.obfuscate(&text);
+        let took = t.elapsed();
+        assert!(took < LIMIT, "{name}: {took:?}");
+        assert_eq!(out.len(), text.len(), "{name}");
+        if let Some(piece) = replaced {
+            assert!(!out.contains(piece), "{name}: {piece} is kept");
         }
     }
 }

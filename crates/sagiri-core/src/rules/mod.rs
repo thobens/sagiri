@@ -9,6 +9,7 @@ pub mod card;
 pub mod email;
 pub mod hostname;
 pub mod iban;
+pub mod ident;
 pub mod ip;
 pub mod phone;
 pub mod term;
@@ -127,7 +128,8 @@ mod tests {
 }
 
 /// All built-in rules, in `Kind` order: url, email, ipv4, ipv6, hostname,
-/// `payment_card`, iban, phone. The term rule is not included: it needs the user's terms
+/// `payment_card`, iban, phone, identifier (with the formats that are on by default, see
+/// [`ident::IdentifierRule::default`]). The term rule is not included: it needs the user's terms
 /// and is built with [`term::TermRule::new`].
 ///
 /// ```
@@ -157,5 +159,6 @@ pub fn default_rules() -> Vec<Box<dyn Rule>> {
         Box::new(card::PaymentCardRule),
         Box::new(iban::IbanRule),
         Box::new(phone::PhoneRule),
+        Box::new(ident::IdentifierRule::default()),
     ]
 }

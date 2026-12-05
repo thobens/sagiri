@@ -1,13 +1,13 @@
 //! Detection and pseudonymization for Sagiri.
 //!
 //! The crate finds sensitive values in a text (IP addresses, URLs, hostnames, email
-//! addresses, payment card numbers, IBANs, phone numbers and user-defined terms) and
-//! replaces each with a realistic-looking fake value derived from a secret key. The same
-//! key and original give the same replacement under one scheme in every future version
-//! of this crate (see [Schemes](#schemes)). Nothing about the originals is stored, and
-//! replacements cannot be reversed without the key. Whoever has the key can recompute
-//! them, and for small value spaces such as IPv4 addresses can find the original by
-//! trying every value.
+//! addresses, payment card numbers, IBANs, phone numbers, national identifiers and
+//! user-defined terms) and replaces each with a realistic-looking fake value derived from
+//! a secret key. The same key and original give the same replacement under one scheme in
+//! every future version of this crate (see [Schemes](#schemes)). Nothing about the
+//! originals is stored, and replacements cannot be reversed without the key. Whoever has
+//! the key can recompute them, and for small value spaces such as IPv4 addresses or
+//! national identifiers can find the original by trying every value.
 //!
 //! This crate holds no terminal I/O. It never writes pasted text anywhere.
 //!
@@ -22,7 +22,8 @@
 //! - [`engine`]: the [`Engine`](engine::Engine) that runs rules over a text, and
 //!   [`render`](engine::render) for partial replacement.
 //! - [`rules`]: the built-in rules, collected by [`default_rules`](rules::default_rules).
-//! - [`config`]: the config file with allowlist, terms, rule toggles and session settings.
+//! - [`config`]: the config file with allowlist, terms, rule toggles, identifier formats
+//!   and session settings.
 //! - [`paths`]: the XDG directories where key and config live.
 //!
 //! # Schemes

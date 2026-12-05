@@ -1,8 +1,9 @@
 # Sagiri
 
 Sagiri obfuscates pasted text. It finds sensitive values such as IP addresses, URLs,
-hostnames, email addresses, card numbers, IBANs and phone numbers in international format,
-and replaces each with a realistic-looking fake value. The same original always gets the
+hostnames, email addresses, card numbers, IBANs, phone numbers in international format and
+national identifiers such as the Swiss AHV number, and replaces each with a
+realistic-looking fake value. The same original always gets the
 same replacement, across pastes and across sessions.
 
 Status: pre-MVP.
@@ -310,6 +311,7 @@ parts that stay visible are the same.
 | Card number | The brand prefix (1 to 4 digits), the number of digits and the grouping. The check digit is valid | `4111 1111 1111 1111` → `4304 2320 3316 5444` |
 | IBAN | The country code, the length, the grouping, which positions hold letters or digits, and the case. The check digits are valid | `CH93 0076 2011 6238 5295 7` → `CH48 4928 7579 3361 5768 6` |
 | Phone number | `+`, the country code, the number of digits, the grouping and a trunk group `(0)` | `+41 79 123 45 67` → `+41 75 695 56 08` |
+| National identifier | Swiss AHV number: `756`, the number of digits, the grouping and the separators. The check digit is valid. US social security number (off by default, see [Configuration](#configuration)): the number of digits, the grouping and the separators; the replacement is a valid SSN (area not `000`, `666` or `9xx`, group not `00`, serial not `0000`). The same number gets the same replacement with any separators | `756.1234.5678.97` → `756.1802.8872.80` |
 | Term | The shape: length, case, spaces and punctuation inside the term | `Project Falcon` → `Olipumi Mesura` |
 
 IP addresses are written in canonical form, so their original spelling (leading zeros, a
@@ -330,7 +332,8 @@ before, or no longer.
 - **A way to test a guess.** Whoever can get text of their choice obfuscated with the same
   key, for example by sending a document that is obfuscated and sent back, can obfuscate a
   guess and compare the result. For small spaces, such as an address in `192.168/16`, a
-  short host label or a known list of names, that finds the original. With the key file
+  short host label, a known list of names or a national identifier (an SSN has fewer than
+  a billion values), that finds the original. With the key file
   the same works without the user's help, so the key file is as sensitive as the values it
   protects.
 
@@ -476,7 +479,20 @@ before, or no longer.
   `xn--` form of the same name is replaced.
 - **Kinds that Sagiri does not know**: MAC addresses (`00:1a:2b:3c:4d:5e`), secrets and
   tokens outside a URL (`Authorization: Bearer abc123def456`), person names, UUIDs, and
-  national identifiers such as social security numbers.
+  national identifiers other than the Swiss AHV number and the US social security number,
+  such as the Dutch BSN, the French NIR or the UK National Insurance number.
+- **A US social security number with the default settings.** It has no check digit, so
+  any `ddd-dd-dddd` with valid fields matches, which also covers some order and reference
+  numbers. It is replaced once `us_ssn` is in `[identifiers] enabled` (see
+  [Configuration](#configuration)). Even then a number without separators, such as
+  `219099999`, is replaced only when `SSN`, `SSNs`, `social security`, `social security
+  number` or `social security no` ends at most 16 characters before it, as in
+  `SSN: 219099999`.
+- **An identifier with other separators or next to other digits**: an AHV number with `-`
+  or `/` between its groups or with two kinds of separator (`756.1234-5678.97`), and an AHV
+  number or SSN directly after `<digit>.` or `<digit>-`, or directly before `.<digit>` or
+  `-<digit>`, where it looks like part of a longer number (`1.756.1234.5678.97`,
+  `12-219-09-9999`).
 
 ### Settings that surprise
 
@@ -784,6 +800,10 @@ terms = ["Acme Corp", "Project Falcon"]
 # Rules are on unless switched off here.
 [rules]
 phone = false
+
+# The identifier formats to run. Without this table: the formats on by default.
+[identifiers]
+enabled = ["ch_ahv", "us_ssn"]
 ```
 
 - `allow` entries are exact values (case-insensitive; IP addresses compare as addresses),
@@ -800,7 +820,14 @@ phone = false
 - `terms` are matched literally, ignoring case, as whole words. They need at least two
   and at most 1000 characters.
 - `[rules]` accepts `term`, `url`, `email`, `ipv4`, `ipv6`, `hostname`, `payment_card`,
-  `iban` and `phone`.
+  `iban`, `phone` and `identifier`. `identifier = false` switches off every identifier
+  format.
+- `[identifiers] enabled` lists the identifier formats to run: `ch_ahv` (the Swiss AHV
+  number, on by default) and `us_ssn` (the US social security number, off by default).
+  Without the key, the formats that are on by default run; an empty list runs none. The
+  SSN is off by default because it has no check digit: any `ddd-dd-dddd` with valid
+  fields matches, which also covers some order and reference numbers. An unknown name is
+  an error that names its position, such as `identifiers.enabled[0]`.
 - Unknown keys are errors, so that a typo does not silently disable protection.
 
 ### Session settings

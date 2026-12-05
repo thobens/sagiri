@@ -7,8 +7,9 @@ use sagiri_core::config::{self, Allowlist, Config};
 use sagiri_core::engine::Engine;
 use sagiri_core::key::{Key, Scheme, Upgrade, resolve_path};
 use sagiri_core::pseudo::Pseudonymizer;
-use sagiri_core::rule::Rule;
+use sagiri_core::rule::{Kind, Rule};
 use sagiri_core::rules::default_rules;
+use sagiri_core::rules::ident::IdentifierRule;
 use sagiri_core::rules::term::TermRule;
 
 /// Settings that influence how the engine is built.
@@ -50,6 +51,12 @@ pub fn load(opts: &Options) -> anyhow::Result<Loaded> {
         .into_iter()
         .filter(|r| config.rules.enabled(r.kind()))
         .collect();
+    // `[identifiers] enabled` replaces the formats that are on by default.
+    if let Some(ids) = &config.identifiers.enabled
+        && let Some(slot) = rules.iter_mut().find(|r| r.kind() == Kind::Identifier)
+    {
+        *slot = Box::new(IdentifierRule::new(ids)?);
+    }
     if config.rules.term && !config.terms.is_empty() {
         rules.insert(0, Box::new(TermRule::new(&config.terms)?));
     }

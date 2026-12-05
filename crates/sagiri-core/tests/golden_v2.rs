@@ -303,7 +303,7 @@ fn term_vectors() {
 /// replacements of one scheme do not reveal those of the other.
 #[test]
 fn schemes_are_not_linkable() {
-    let cases: [(Kind, &str); 9] = [
+    let cases: [(Kind, &str); 10] = [
         (Kind::Term, "Project Falcon"),
         (Kind::Url, "https://git.acme.com/team/repo"),
         (Kind::Email, "john.doe@acme.com"),
@@ -313,6 +313,7 @@ fn schemes_are_not_linkable() {
         (Kind::PaymentCard, "4111 1111 1111 1111"),
         (Kind::Iban, "DE89 3704 0044 0532 0130 00"),
         (Kind::Phone, "+41 79 123 45 67"),
+        (Kind::Identifier, "756.1234.5678.97"),
     ];
     assert_eq!(cases.map(|(k, _)| k), Kind::ALL);
     let v1 = engine(Scheme::V1);

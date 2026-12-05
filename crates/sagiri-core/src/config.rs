@@ -1,11 +1,14 @@
-//! The config file: allowlist, terms, rule toggles and session settings.
+//! The config file: allowlist, terms, rule toggles, identifier formats and session
+//! settings.
 //!
 //! Error messages name the file, the key or array index and the position. They never
 //! contain a value from the file.
 //!
 //! A [`Config`] is plain data. [`Allowlist::new`] and
 //! [`TermRule::new`](crate::rules::term::TermRule::new) turn its entries into what an
-//! [`Engine`](crate::engine::Engine) uses, and [`RuleToggles::enabled`] selects the rules.
+//! [`Engine`](crate::engine::Engine) uses, [`RuleToggles::enabled`] selects the rules, and
+//! [`IdentifierRule::new`](crate::rules::ident::IdentifierRule::new) takes the identifier
+//! formats of [`Identifiers::enabled`].
 
 use std::ffi::OsString;
 use std::fmt;
@@ -101,8 +104,8 @@ impl ConfigError {
 /// [`Config::default`] is the configuration without a file: no allowlist, no terms,
 /// every rule on.
 ///
-/// `Debug` shows the number of `allow` entries and of `terms`, never the entries
-/// themselves, and `rules` and `session` as they are.
+/// `Debug` shows the number of `allow` entries, of `terms` and of the enabled identifier
+/// formats, never the entries themselves, and `rules` and `session` as they are.
 #[derive(Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
@@ -112,6 +115,8 @@ pub struct Config {
     pub terms: Vec<String>,
     /// Which rules are switched on.
     pub rules: RuleToggles,
+    /// Which identifier formats run.
+    pub identifiers: Identifiers,
     /// Settings read by `sagiri-session` only.
     pub session: SessionConfig,
 }
@@ -123,9 +128,23 @@ impl fmt::Debug for Config {
             .field("allow", &self.allow.len())
             .field("terms", &self.terms.len())
             .field("rules", &self.rules)
+            .field(
+                "identifiers",
+                &self.identifiers.enabled.as_ref().map(Vec::len),
+            )
             .field("session", &self.session)
             .finish()
     }
+}
+
+/// The `[identifiers]` table: which identifier formats run.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Identifiers {
+    /// The ids of the built-in formats to run
+    /// ([`BUILTIN`](crate::rules::ident::BUILTIN)). `None` runs the formats that are on by
+    /// default; an empty list runs none.
+    pub enabled: Option<Vec<String>>,
 }
 
 /// Settings of session mode. Other binaries ignore them.
@@ -190,6 +209,8 @@ pub struct RuleToggles {
     pub iban: bool,
     /// The rule for [`Kind::Phone`].
     pub phone: bool,
+    /// The rule for [`Kind::Identifier`]: every identifier format.
+    pub identifier: bool,
 }
 
 impl Default for RuleToggles {
@@ -204,6 +225,7 @@ impl Default for RuleToggles {
             payment_card: true,
             iban: true,
             phone: true,
+            identifier: true,
         }
     }
 }
@@ -237,6 +259,7 @@ impl RuleToggles {
             Kind::PaymentCard => self.payment_card,
             Kind::Iban => self.iban,
             Kind::Phone => self.phone,
+            Kind::Identifier => self.identifier,
         }
     }
 }
@@ -254,7 +277,8 @@ impl Config {
     /// - [`ConfigError::Read`] if the file cannot be read.
     /// - [`ConfigError::Toml`] for a syntax error, an unknown key or a value of the wrong
     ///   type.
-    /// - [`ConfigError::Invalid`] for an entry of `allow` or `terms` that cannot be used.
+    /// - [`ConfigError::Invalid`] for an entry of `allow` or `terms` that cannot be used,
+    ///   or an id in `[identifiers] enabled` that names no built-in format.
     ///
     /// ```
     /// use sagiri_core::config::{Config, ConfigError};
@@ -271,6 +295,11 @@ impl Config {
     /// std::fs::write(&path, "terms = [\"x\"]\n")?;
     /// let err = Config::load(&path).unwrap_err();
     /// assert!(matches!(err, ConfigError::Invalid { ref key, .. } if key == "terms[0]"));
+    ///
+    /// std::fs::write(&path, "[identifiers]\nenabled = [\"us_ssn\", \"xx_unknown\"]\n")?;
+    /// let err = Config::load(&path).unwrap_err();
+    /// assert!(matches!(err, ConfigError::Invalid { ref key, .. } if key == "identifiers.enabled[1]"));
+    /// assert!(!err.to_string().contains("xx_unknown"));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
@@ -285,6 +314,9 @@ impl Config {
         // Validate entries now so that errors name the file.
         Allowlist::new(&config.allow).map_err(|e| e.with_path(path))?;
         crate::rules::term::validate_terms(&config.terms).map_err(|e| e.with_path(path))?;
+        if let Some(ids) = &config.identifiers.enabled {
+            crate::rules::ident::IdentifierRule::new(ids).map_err(|e| e.with_path(path))?;
+        }
         Ok(config)
     }
 }
@@ -375,7 +407,7 @@ fn parse(src: &str, path: &Path) -> Result<Config, ConfigError> {
     // serde also accepts an array for a struct and fills the fields in order, so
     // `rules` and `session` must be checked to be tables before deserializing. A later
     // key whose value is a table belongs in this list as well.
-    for key in ["rules", "session"] {
+    for key in ["rules", "identifiers", "session"] {
         if let Some(v) = table.get_ref().get(key)
             && !matches!(v.get_ref(), toml::de::DeValue::Table(_))
         {
@@ -401,7 +433,10 @@ fn parse(src: &str, path: &Path) -> Result<Config, ConfigError> {
 }
 
 /// Keys of the top level of the file.
-const TOP_KEYS: [&str; 4] = ["allow", "terms", "rules", "session"];
+const TOP_KEYS: [&str; 5] = ["allow", "terms", "rules", "identifiers", "session"];
+
+/// Keys of the `[identifiers]` table.
+const IDENTIFIERS_KEYS: [&str; 1] = ["enabled"];
 
 /// Keys of the `[session]` table.
 const SESSION_KEYS: [&str; 4] = ["hotkey", "primary", "notify", "tray"];
@@ -409,12 +444,19 @@ const SESSION_KEYS: [&str; 4] = ["hotkey", "primary", "notify", "tray"];
 /// Longest unknown key that an error message repeats.
 const MAX_SHOWN_KEY_LEN: usize = 32;
 
-/// The keys as serde lists them after "expected one of".
+/// The keys as serde lists them: "expected one of `a`, `b`", or "expected `a`" for a
+/// table with one key.
 fn key_list(keys: &[&str]) -> String {
-    keys.iter()
+    let list = keys
+        .iter()
         .map(|k| format!("`{k}`"))
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(", ");
+    if keys.len() == 1 {
+        format!("expected {list}")
+    } else {
+        format!("expected one of {list}")
+    }
 }
 
 /// The message for an unknown key whose name starts at `offset`. `serde_message` is the
@@ -431,16 +473,15 @@ fn unknown_key(
 ) -> String {
     use toml::de::DeValue;
     let rule_ids: Vec<&str> = Kind::ALL.iter().map(|k| k.id()).collect();
-    let sections: [(Option<&str>, &[&str]); 3] = [
+    let sections: [(Option<&str>, &[&str]); 4] = [
         (None, &TOP_KEYS),
         (Some("rules"), &rule_ids),
+        (Some("identifiers"), &IDENTIFIERS_KEYS),
         (Some("session"), &SESSION_KEYS),
     ];
     let Some((name, list)) = sections.iter().find_map(|(name, keys)| {
         let list = key_list(keys);
-        serde_message
-            .ends_with(&format!("expected one of {list}"))
-            .then_some((*name, list))
+        serde_message.ends_with(&list).then_some((*name, list))
     }) else {
         return "unknown key".to_string();
     };
@@ -458,9 +499,9 @@ fn unknown_key(
     });
     match key {
         Some(key) if is_plain_key(&key) => {
-            format!("unknown key `{key}`, expected one of {list}")
+            format!("unknown key `{key}`, {list}")
         }
-        _ => format!("unknown key, expected one of {list}"),
+        _ => format!("unknown key, {list}"),
     }
 }
 
@@ -479,7 +520,7 @@ fn locate(table: &toml::de::DeTable<'_>, offset: usize) -> Option<(String, &'sta
     for (k, v) in table {
         let key: &str = k.get_ref().as_ref();
         // The span of a `[table]` covers its header only, so look inside it.
-        if !v.span().contains(&offset) && key != "rules" && key != "session" {
+        if !v.span().contains(&offset) && !matches!(key, "rules" | "identifiers" | "session") {
             continue;
         }
         let found = match (key, v.get_ref()) {
@@ -495,6 +536,26 @@ fn locate(table: &toml::de::DeTable<'_>, offset: usize) -> Option<(String, &'sta
                     let rk: &str = rk.get_ref().as_ref();
                     (format!("rules.{rk}"), "expected a boolean")
                 }),
+            ("identifiers", DeValue::Table(identifiers)) => identifiers
+                .iter()
+                .find(|(_, x)| x.span().contains(&offset))
+                .map(|(ik, x)| {
+                    let ik: &str = ik.get_ref().as_ref();
+                    match (ik, x.get_ref()) {
+                        ("enabled", DeValue::Array(items)) => {
+                            match items.iter().position(|y| y.span().contains(&offset)) {
+                                Some(i) => (format!("identifiers.{ik}[{i}]"), "expected a string"),
+                                None => {
+                                    (format!("identifiers.{ik}"), "expected an array of strings")
+                                }
+                            }
+                        }
+                        ("enabled", _) => {
+                            (format!("identifiers.{ik}"), "expected an array of strings")
+                        }
+                        _ => (format!("identifiers.{ik}"), "invalid value"),
+                    }
+                }),
             ("session", DeValue::Table(session)) => session
                 .iter()
                 .find(|(_, x)| x.span().contains(&offset))
@@ -508,7 +569,7 @@ fn locate(table: &toml::de::DeTable<'_>, offset: usize) -> Option<(String, &'sta
                     };
                     (format!("session.{sk}"), expected)
                 }),
-            // A `rules` or `session` that is not a table is rejected in `parse` before
+            // A `rules`, `identifiers` or `session` that is not a table is rejected in `parse` before
             // this runs.
             _ => None,
         };
@@ -820,13 +881,14 @@ phone = false
                 phone: false,
                 ..RuleToggles::default()
             },
+            identifiers: Identifiers::default(),
             session: SessionConfig::default(),
         };
         assert_eq!(c, expected);
     }
 
     #[test]
-    fn all_nine_toggles_are_accepted() {
+    fn every_toggle_is_accepted() {
         let src: String = std::iter::once("[rules]\n".to_string())
             .chain(Kind::ALL.iter().map(|k| format!("{} = false\n", k.id())))
             .collect();
@@ -868,7 +930,7 @@ phone = false
         assert!(msg.contains("line 2, column 1"), "{msg}");
         assert!(
             msg.contains(
-                "unknown key `term`, expected one of `allow`, `terms`, `rules`, `session`"
+                "unknown key `term`, expected one of `allow`, `terms`, `rules`, `identifiers`, `session`"
             ),
             "{msg}"
         );
@@ -897,10 +959,11 @@ phone = false
         for (src, keys) in [
             ("zz = 1", &TOP_KEYS[..]),
             ("[rules]\nzz = 1", &rule_ids[..]),
+            ("[identifiers]\nzz = 1", &IDENTIFIERS_KEYS[..]),
             ("[session]\nzz = 1", &SESSION_KEYS[..]),
         ] {
             let msg = serde_message(src);
-            let expected = format!("expected one of {}\n", key_list(keys));
+            let expected = format!("{}\n", key_list(keys));
             assert!(msg.contains(&expected), "{src}: {msg}");
         }
     }
@@ -909,18 +972,15 @@ phone = false
     fn unknown_key_without_a_known_list_or_position() {
         let src = "zz = 1";
         let table = toml::de::DeTable::parse(src).unwrap();
-        let top = format!(
-            "unknown field `zz`, expected one of {}",
-            key_list(&TOP_KEYS)
-        );
+        let top = format!("unknown field `zz`, {}", key_list(&TOP_KEYS));
         // No position: the list is still given, the key is not.
         assert_eq!(
             unknown_key(table.get_ref(), &top, None),
-            format!("unknown key, expected one of {}", key_list(&TOP_KEYS))
+            format!("unknown key, {}", key_list(&TOP_KEYS))
         );
         assert_eq!(
             unknown_key(table.get_ref(), &top, Some(0)),
-            format!("unknown key `zz`, expected one of {}", key_list(&TOP_KEYS))
+            format!("unknown key `zz`, {}", key_list(&TOP_KEYS))
         );
         // A list that is none of the fixed ones is not repeated.
         let other = "unknown field `zz`, expected one of `zz`, `hush`";
@@ -1367,6 +1427,9 @@ tray = false
                 phone: false,
                 ..RuleToggles::default()
             },
+            identifiers: Identifiers {
+                enabled: Some(vec!["us_ssn".into(), "ch_ahv".into()]),
+            },
             session: SessionConfig {
                 hotkey: Some("ctrl+alt+F7".into()),
                 ..SessionConfig::default()
@@ -1379,5 +1442,71 @@ tray = false
         assert!(!out.contains("canary.acme-corp.com"), "{out}");
         assert!(out.contains("allow: 1"), "{out}");
         assert!(out.contains("terms: 1"), "{out}");
+        assert!(out.contains("identifiers: Some(2)"), "{out}");
+        assert!(!out.contains("us_ssn"), "{out}");
+    }
+
+    #[test]
+    fn identifiers_table_parses() {
+        assert_eq!(load_str("").unwrap().identifiers.enabled, None);
+        assert_eq!(load_str("[identifiers]").unwrap().identifiers.enabled, None);
+        let c = load_str("[identifiers]\nenabled = [\"us_ssn\", \"ch_ahv\"]").unwrap();
+        assert_eq!(
+            c.identifiers.enabled,
+            Some(vec!["us_ssn".to_string(), "ch_ahv".to_string()])
+        );
+        let c = load_str("identifiers.enabled = []").unwrap();
+        assert_eq!(c.identifiers.enabled, Some(Vec::new()));
+        assert!(Config::default().rules.identifier);
+        assert!(
+            !load_str("[rules]\nidentifier = false")
+                .unwrap()
+                .rules
+                .identifier
+        );
+    }
+
+    #[test]
+    fn unknown_identifier_is_rejected_without_its_id() {
+        let e = load_str("[identifiers]\nenabled = [\"xx_unknown\"]").unwrap_err();
+        assert!(
+            matches!(&e, ConfigError::Invalid { key, .. } if key == "identifiers.enabled[0]"),
+            "{e:?}"
+        );
+        let msg = e.to_string();
+        assert!(msg.contains("config.toml"), "{msg}");
+        assert!(msg.contains("identifiers.enabled[0]"), "{msg}");
+        assert!(!msg.contains("xx_unknown"), "{msg}");
+    }
+
+    #[test]
+    fn identifiers_structure_errors_name_the_key_and_hide_values() {
+        let cases = [
+            ("identifiers = \"hush1\"", "`identifiers`: expected a table"),
+            (
+                "identifiers = [\"hush2\"]",
+                "`identifiers`: expected a table",
+            ),
+            (
+                "[identifiers]\nenabled = \"hush3\"",
+                "`identifiers.enabled`: expected an array of strings",
+            ),
+            (
+                "[identifiers]\nenabled = [\"ch_ahv\", 5]",
+                "`identifiers.enabled[1]`: expected a string",
+            ),
+            (
+                "[identifiers]\nhush4 = 1",
+                "unknown key `hush4`, expected `enabled`",
+            ),
+        ];
+        for (src, expected) in cases {
+            let msg = load_str(src).unwrap_err().to_string();
+            assert!(msg.contains(expected), "{src}: {msg}");
+            assert!(msg.contains("config.toml"), "{msg}");
+            if !expected.contains("hush") {
+                assert!(!msg.contains("hush"), "{msg}");
+            }
+        }
     }
 }

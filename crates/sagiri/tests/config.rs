@@ -186,6 +186,89 @@ fn rule_toggles_apply() {
     assert_eq!(o, "about Project Falcon\n");
 }
 
+/// The value of each SSN line of [`SSN_INPUT`], without the text before it.
+const SSN_VALUES: [&str; 3] = ["078-05-1120", "219 09 9999", "219099999"];
+const SSN_INPUT: &str = "a 078-05-1120\nb 219 09 9999\nSSN: 219099999\n";
+
+/// True if the nine digits of `d` are a valid SSN: area not `000`, `666` or `9xx`, group
+/// not `00`, serial not `0000`.
+fn ssn_fields_valid(d: &str) -> bool {
+    let area: u32 = d[0..3].parse().unwrap();
+    area != 0 && area != 666 && area < 900 && &d[3..5] != "00" && &d[5..9] != "0000"
+}
+
+#[test]
+fn ssn_off_by_default() {
+    let dir = TempDir::new().unwrap();
+    assert_eq!(out(&mut sagiri(dir.path()), SSN_INPUT), SSN_INPUT);
+    // The AHV number is on by default.
+    let o = out(&mut sagiri(dir.path()), "AHV 756.1234.5678.97\n");
+    assert!(o.starts_with("AHV 756."), "{o}");
+    assert_ne!(o, "AHV 756.1234.5678.97\n");
+}
+
+#[test]
+fn ssn_detected_when_enabled() {
+    let dir = TempDir::new().unwrap();
+    let cfg = dir.path().join("c.toml");
+    fs::write(&cfg, "[identifiers]\nenabled = [\"us_ssn\"]\n").unwrap();
+    let o = out(sagiri(dir.path()).arg("--config").arg(&cfg), SSN_INPUT);
+    for ((line, input), value) in o.lines().zip(SSN_INPUT.lines()).zip(SSN_VALUES) {
+        let (prefix, _) = input.split_at(input.len() - value.len());
+        let replaced = line.strip_prefix(prefix).unwrap();
+        assert_ne!(replaced, value);
+        // The separators stay where they were.
+        let shape = |s: &str| -> String {
+            s.chars()
+                .map(|c| if c.is_ascii_digit() { '9' } else { c })
+                .collect()
+        };
+        assert_eq!(shape(replaced), shape(value), "{line}");
+        let digits: String = replaced.chars().filter(char::is_ascii_digit).collect();
+        assert!(ssn_fields_valid(&digits), "{line}");
+    }
+    // Only the formats named: the AHV number stays.
+    let o = out(
+        sagiri(dir.path()).arg("--config").arg(&cfg),
+        "AHV 756.1234.5678.97\n",
+    );
+    assert_eq!(o, "AHV 756.1234.5678.97\n");
+}
+
+#[test]
+fn unknown_identifier_exits_1_without_the_id() {
+    let dir = TempDir::new().unwrap();
+    let cfg = dir.path().join("c.toml");
+    fs::write(&cfg, "[identifiers]\nenabled = [\"xx_unknown\"]\n").unwrap();
+    let o = sagiri(dir.path())
+        .arg("--config")
+        .arg(&cfg)
+        .write_stdin("a 198.51.100.7\n")
+        .assert()
+        .code(1)
+        .get_output()
+        .clone();
+    assert!(o.stdout.is_empty());
+    let stderr = String::from_utf8(o.stderr).unwrap();
+    assert!(stderr.contains("identifiers.enabled[0]"), "{stderr}");
+    assert!(!stderr.contains("xx_unknown"), "{stderr}");
+}
+
+#[test]
+fn identifier_toggle_turns_off_every_format() {
+    let dir = TempDir::new().unwrap();
+    let cfg = dir.path().join("c.toml");
+    let input = format!("AHV 756.1234.5678.97\n{SSN_INPUT}");
+    for src in [
+        "[rules]\nidentifier = false\n",
+        "[rules]\nidentifier = false\n[identifiers]\nenabled = [\"ch_ahv\", \"us_ssn\"]\n",
+    ] {
+        fs::write(&cfg, src).unwrap();
+        let o = out(sagiri(dir.path()).arg("--config").arg(&cfg), &input);
+        assert_eq!(o, input, "{src}");
+    }
+}
+
 #[test]
 fn works_without_home_when_no_config_is_given() {
     let dir = TempDir::new().unwrap();

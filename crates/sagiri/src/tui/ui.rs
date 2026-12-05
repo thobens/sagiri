@@ -131,6 +131,7 @@ pub fn kind_color(kind: Kind) -> Color {
         Kind::PaymentCard => Color::Red,
         Kind::Iban => Color::LightRed,
         Kind::Phone => Color::LightBlue,
+        Kind::Identifier => Color::LightMagenta,
     }
 }
 

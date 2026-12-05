@@ -1,7 +1,7 @@
 ---
 id: "0090"
 title: Identifier rule driven by format descriptions, with the Swiss AHV number and the US SSN
-status: todo
+status: done
 depends_on: ["0089"]
 ---
 

@@ -38,6 +38,9 @@ pub enum Kind {
     Iban,
     /// A phone number in international form.
     Phone,
+    /// A national identifier in one of the formats of the
+    /// [identifier rule](crate::rules::ident::IdentifierRule), such as a Swiss AHV number.
+    Identifier,
 }
 
 impl Kind {
@@ -46,11 +49,11 @@ impl Kind {
     /// ```
     /// use sagiri_core::rule::Kind;
     ///
-    /// assert_eq!(Kind::ALL.len(), 9);
+    /// assert_eq!(Kind::ALL.len(), 10);
     /// assert_eq!(Kind::ALL[0], Kind::Term);
     /// assert!(Kind::ALL.windows(2).all(|w| w[0] < w[1]));
     /// ```
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Term,
         Kind::Url,
         Kind::Email,
@@ -60,6 +63,7 @@ impl Kind {
         Kind::PaymentCard,
         Kind::Iban,
         Kind::Phone,
+        Kind::Identifier,
     ];
 
     /// Stable machine-readable identifier.
@@ -84,6 +88,7 @@ impl Kind {
             Kind::PaymentCard => "payment_card",
             Kind::Iban => "iban",
             Kind::Phone => "phone",
+            Kind::Identifier => "identifier",
         }
     }
 
@@ -109,6 +114,7 @@ impl Kind {
             Kind::PaymentCard => "Card",
             Kind::Iban => "IBAN",
             Kind::Phone => "Phone",
+            Kind::Identifier => "ID",
         }
     }
 }
@@ -422,11 +428,11 @@ mod tests {
     #[test]
     fn kind_all_is_distinct_and_ids_unique() {
         let kinds: HashSet<Kind> = Kind::ALL.iter().copied().collect();
-        assert_eq!(kinds.len(), 9);
+        assert_eq!(kinds.len(), 10);
         let ids: HashSet<&str> = Kind::ALL.iter().map(|k| k.id()).collect();
-        assert_eq!(ids.len(), 9);
+        assert_eq!(ids.len(), 10);
         let labels: HashSet<&str> = Kind::ALL.iter().map(|k| k.label()).collect();
-        assert_eq!(labels.len(), 9);
+        assert_eq!(labels.len(), 10);
         assert!(Kind::ALL.windows(2).all(|w| w[0] < w[1]));
     }
 }

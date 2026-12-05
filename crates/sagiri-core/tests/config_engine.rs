@@ -4,8 +4,9 @@ use sagiri_core::config::{Allowlist, Config};
 use sagiri_core::engine::Engine;
 use sagiri_core::key::Key;
 use sagiri_core::pseudo::Pseudonymizer;
-use sagiri_core::rule::Rule;
+use sagiri_core::rule::{Kind, Rule};
 use sagiri_core::rules::default_rules;
+use sagiri_core::rules::ident::IdentifierRule;
 use sagiri_core::rules::term::TermRule;
 
 /// Builds an engine the way the binary does.
@@ -18,6 +19,11 @@ fn engine(config: &Config) -> Engine {
         .into_iter()
         .filter(|r| config.rules.enabled(r.kind()))
         .collect();
+    if let Some(ids) = &config.identifiers.enabled
+        && let Some(slot) = rules.iter_mut().find(|r| r.kind() == Kind::Identifier)
+    {
+        *slot = Box::new(IdentifierRule::new(ids).unwrap());
+    }
     if config.rules.term && !config.terms.is_empty() {
         rules.insert(0, Box::new(TermRule::new(&config.terms).unwrap()));
     }
@@ -155,4 +161,30 @@ fn terms_work_next_to_other_rules() {
         !out.contains("Falcon") && !out.contains("198.51.100.7"),
         "{out}"
     );
+}
+
+#[test]
+fn identifiers_follow_the_config() {
+    let ssn = "SSN 219-09-9999";
+    let ahv = "AHV 756.1234.5678.97";
+    let e = engine(&Config::default());
+    assert_eq!(e.obfuscate(ssn), ssn);
+    assert_ne!(e.obfuscate(ahv), ahv);
+
+    let mut config = Config::default();
+    config.identifiers.enabled = Some(strings(&["us_ssn"]));
+    let e = engine(&config);
+    assert_ne!(e.obfuscate(ssn), ssn);
+    assert_eq!(e.obfuscate(ahv), ahv);
+
+    config.identifiers.enabled = Some(Vec::new());
+    let e = engine(&config);
+    assert_eq!(e.obfuscate(ssn), ssn);
+    assert_eq!(e.obfuscate(ahv), ahv);
+
+    config.identifiers.enabled = Some(strings(&["ch_ahv", "us_ssn"]));
+    config.rules.identifier = false;
+    let e = engine(&config);
+    assert_eq!(e.obfuscate(ssn), ssn);
+    assert_eq!(e.obfuscate(ahv), ahv);
 }
