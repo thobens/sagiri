@@ -8,6 +8,7 @@
 //! ([`IdFormat::parse`]), not a new rule.
 
 use std::borrow::Cow;
+use std::fmt;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
@@ -203,9 +204,9 @@ const KEYWORD_DISTANCE: usize = 16;
 /// The description of one identifier format: a built-in one ([`BUILTIN`]) or one of the
 /// user's own ([`IdFormat::parse`]).
 ///
-/// `Debug` shows the content of the format. A format of the user's own can carry an
-/// internal prefix, so it is not printed where a log could keep it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `Debug` shows the content of a built-in format. Of a format of the user's own it shows
+/// only that it is one: its id and pattern can name an internal prefix.
+#[derive(Clone, PartialEq, Eq)]
 pub struct IdFormat {
     /// Stable machine name, the name in `[identifiers] enabled` or the `id` of a
     /// `[[identifiers.custom]]` entry. It is part of the domain of the replacement
@@ -232,6 +233,29 @@ pub struct IdFormat {
     /// How many of the leading positions that are neither literal nor check positions
     /// the replacement keeps. Below the number of such positions.
     pub keep: usize,
+}
+
+// Never prints a format of the user's own: its id and pattern can name an internal prefix.
+impl fmt::Debug for IdFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.custom {
+            return f
+                .debug_struct("IdFormat")
+                .field("custom", &true)
+                .finish_non_exhaustive();
+        }
+        f.debug_struct("IdFormat")
+            .field("id", &self.id)
+            .field("custom", &self.custom)
+            .field("groups", &self.groups)
+            .field("separators", &self.separators)
+            .field("checksum", &self.checksum)
+            .field("check", &self.check)
+            .field("constraints", &self.constraints)
+            .field("bare", &self.bare)
+            .field("keep", &self.keep)
+            .finish()
+    }
 }
 
 const D: Pos = Pos::Digit;
@@ -781,7 +805,8 @@ impl IdFormat {
     /// The `checksum` (`none`, `gs1_mod10` or `luhn`) needs a pattern whose positions are
     /// all digits apart from literal letters; its check digit is the last digit, which
     /// must be a `#`. Without a checksum, the contiguous form of a value is detected only
-    /// after one of the `keywords`. The replacement keeps the first `keep` positions that
+    /// after one of the `keywords`, so a format without a checksum that allows only the
+    /// contiguous form needs at least one keyword. The replacement keeps the first `keep` positions that
     /// are not literal. The domain of the replacement is `id-custom/<id>`.
     ///
     /// # Errors
@@ -919,6 +944,16 @@ impl IdFormat {
                     "expected 1 to 64 characters, not all spaces",
                 ));
             }
+        }
+        // A value without separators needs a checksum or a keyword; a format that allows
+        // only that form and has neither would never be detected.
+        let contiguous_only = groups.len() == 1 || separators.between.is_empty();
+        if contiguous_only && checksum == Checksum::None && entry.keywords.is_empty() {
+            return Err(bad(
+                "keywords",
+                "expected at least one keyword: without a checksum and without separators \
+                 between groups, a value is detected only after a keyword",
+            ));
         }
         let bare = match checksum {
             Checksum::None => Bare::AfterKeyword(
@@ -1748,7 +1783,7 @@ mod tests {
             builtin.obfuscate("756.1234.5678.97")
         );
         assert_eq!(both.analyze("756.1234.5678.97").len(), 1);
-        let f = IdFormat::parse(&custom("ch_ahv_custom", "######"), 0).unwrap();
+        let f = IdFormat::parse(&custom("ch_ahv_custom", "###-###"), 0).unwrap();
         assert_eq!(f.domain(), "id-custom/ch_ahv_custom");
         assert_eq!(CH_AHV.domain(), "id/ch_ahv");
     }
@@ -1776,7 +1811,11 @@ mod tests {
         assert_eq!(f.groups.len(), 2);
         assert_eq!(f.separators.between[..], [Sep::Hyphen]);
         assert!(!f.separators.contiguous);
-        let f = IdFormat::parse(&custom("x", "\\AB?A###z#"), 0).unwrap();
+        let one_group = CustomFormat {
+            keywords: vec!["ref".into()],
+            ..custom("x", "\\AB?A###z#")
+        };
+        let f = IdFormat::parse(&one_group, 0).unwrap();
         assert_eq!(f.groups.len(), 1);
         assert!(f.separators.between.is_empty() && f.separators.contiguous);
         assert_eq!(
@@ -1794,7 +1833,17 @@ mod tests {
             ]
         );
         assert!(f.custom);
+        assert_eq!(
+            f.bare,
+            Bare::AfterKeyword(Cow::Owned(vec![Cow::Borrowed("ref")]))
+        );
+        // A separated form without a checksum or keyword is detected as it is.
+        let f = IdFormat::parse(&custom("x", "EMP-######"), 0).unwrap();
         assert_eq!(f.bare, Bare::AfterKeyword(Cow::Owned(Vec::new())));
+        // `Debug` hides a format of the user's own, not a built-in one.
+        let out = format!("{f:?}");
+        assert!(!out.contains("EMP") && !out.contains('"'), "{out}");
+        assert!(format!("{CH_AHV:?}").contains("ch_ahv"));
         let f = IdFormat::parse(
             &CustomFormat {
                 checksum: Some("luhn".into()),
@@ -1823,115 +1872,140 @@ mod tests {
         assert_eq!(Compiled::new(f).summed, (0..9).collect::<Vec<_>>());
     }
 
-    /// One case per validation rule: the entry, the key of the error, and text of the
-    /// entry that the message must not contain.
+    /// One case per validation rule: the entries, the key of the error, and the values of
+    /// the entry that the message must not contain: the offending value itself, or, where
+    /// that is empty or blank, the other values of the entry.
     #[test]
     fn invalid_custom_formats_name_the_key_only() {
+        let id = "zq_entry";
         let base = || custom("acme_employee", "QZX-######");
         let luhn = |pattern: &str| CustomFormat {
             checksum: Some("luhn".into()),
             ..custom("acme_employee", pattern)
         };
-        let cases: Vec<(&str, Vec<CustomFormat>, &str)> = vec![
+        let long_id = "h".repeat(33);
+        let long_pattern = format!("QZ{}", "#".repeat(63));
+        let long_keyword = "hush".repeat(17);
+        let cases: Vec<(&str, Vec<CustomFormat>, &str, Vec<&str>)> = vec![
             (
                 "id upper case",
                 vec![custom("Hush_x", "QZX-######")],
                 "identifiers.custom[0].id",
+                vec!["Hush_x"],
             ),
             (
                 "id empty",
                 vec![custom("", "QZX-######")],
                 "identifiers.custom[0].id",
+                vec!["QZX-######"],
             ),
             (
                 "id too long",
-                vec![custom(&"h".repeat(33), "QZX-######")],
+                vec![custom(&long_id, "QZX-######")],
                 "identifiers.custom[0].id",
+                vec![&long_id],
             ),
             (
                 "id with a hyphen",
                 vec![custom("hush-x", "QZX-######")],
                 "identifiers.custom[0].id",
+                vec!["hush-x"],
             ),
             (
                 "id of a built-in format",
                 vec![custom("ch_ahv", "QZX-######")],
                 "identifiers.custom[0].id",
+                vec!["ch_ahv"],
             ),
             (
                 "id twice",
-                vec![base(), custom("acme_employee", "QZY######")],
+                vec![base(), custom("acme_employee", "QZY-######")],
                 "identifiers.custom[1].id",
+                vec!["acme_employee"],
             ),
             (
                 "pattern empty",
-                vec![custom("x", "")],
+                vec![custom(id, "")],
                 "identifiers.custom[0].pattern",
+                vec![id],
             ),
             (
                 "pattern too long",
-                vec![custom("x", &format!("QZ{}", "#".repeat(63)))],
+                vec![custom(id, &long_pattern)],
                 "identifiers.custom[0].pattern",
+                vec![&long_pattern, id],
             ),
             (
                 "pattern without a class",
-                vec![custom("x", "QZXHUSH")],
+                vec![custom(id, "QZXHUSH")],
                 "identifiers.custom[0].pattern",
+                vec!["QZXHUSH", id],
             ),
             (
                 "pattern with 5 classes",
-                vec![custom("x", "QZX-#####")],
+                vec![custom(id, "QZX-#####")],
                 "identifiers.custom[0].pattern",
+                vec!["QZX-#####", id],
             ),
             (
                 "pattern ends with a backslash",
-                vec![custom("x", "QZX######\\")],
+                vec![custom(id, "QZX######\\")],
                 "identifiers.custom[0].pattern",
+                vec!["QZX######\\", id],
             ),
             (
                 "backslash before a digit",
-                vec![custom("x", "QZX\\1######")],
+                vec![custom(id, "QZX\\1######")],
                 "identifiers.custom[0].pattern",
+                vec!["QZX\\1######", "\\1", id],
             ),
             (
                 "backslash before #",
-                vec![custom("x", "QZX\\#######")],
+                vec![custom(id, "QZX\\#######")],
                 "identifiers.custom[0].pattern",
+                vec!["QZX\\#######", "\\#", id],
             ),
             (
                 "backslash before a backslash",
-                vec![custom("x", "QZX\\\\######")],
+                vec![custom(id, "QZX\\\\######")],
                 "identifiers.custom[0].pattern",
+                vec!["QZX\\\\######", "\\\\", id],
             ),
             (
                 "character not allowed",
-                vec![custom("x", "QZX_######")],
+                vec![custom(id, "QZX_######")],
                 "identifiers.custom[0].pattern",
+                vec!["QZX_######", "_", id],
             ),
             (
                 "non-ASCII letter",
-                vec![custom("x", "QZ\u{e9}######")],
+                vec![custom(id, "QZ\u{e9}######")],
                 "identifiers.custom[0].pattern",
+                vec!["QZ\u{e9}######", "\u{e9}", id],
             ),
             (
                 "boundary at the start",
-                vec![custom("x", "-QZX######")],
+                vec![custom(id, "-QZX######")],
                 "identifiers.custom[0].pattern",
+                vec!["-QZX######", id],
             ),
             (
                 "boundary at the end",
-                vec![custom("x", "QZX######.")],
+                vec![custom(id, "QZX######.")],
                 "identifiers.custom[0].pattern",
+                vec!["QZX######.", id],
             ),
             (
                 "two kinds of boundary",
-                vec![custom("x", "QZ-###.###")],
+                vec![custom(id, "QZ-###.###")],
                 "identifiers.custom[0].pattern",
+                vec!["QZ-###.###", id],
             ),
             (
                 "two boundaries in a row",
-                vec![custom("x", "QZX--######")],
+                vec![custom(id, "QZX--######")],
                 "identifiers.custom[0].pattern",
+                vec!["QZX--######", "--", id],
             ),
             (
                 "separator not allowed",
@@ -1940,6 +2014,7 @@ mod tests {
                     ..base()
                 }],
                 "identifiers.custom[0].separators[1]",
+                vec!["_", "acme_employee"],
             ),
             (
                 "separator of two characters",
@@ -1948,6 +2023,7 @@ mod tests {
                     ..base()
                 }],
                 "identifiers.custom[0].separators[0]",
+                vec!["--", "acme_employee"],
             ),
             (
                 "no separator",
@@ -1956,6 +2032,7 @@ mod tests {
                     ..base()
                 }],
                 "identifiers.custom[0].separators",
+                vec!["acme_employee", "QZX-######"],
             ),
             (
                 "unknown checksum",
@@ -1964,24 +2041,28 @@ mod tests {
                     ..base()
                 }],
                 "identifiers.custom[0].checksum",
+                vec!["hush_crc"],
             ),
             (
                 "luhn on letters",
                 vec![luhn("QZX-?#####")],
                 "identifiers.custom[0].checksum",
+                vec!["QZX-?#####", "acme_employee"],
             ),
             (
                 "luhn ending in a literal digit",
                 vec![luhn("QZX-######1")],
                 "identifiers.custom[0].checksum",
+                vec!["QZX-######1", "acme_employee"],
             ),
             (
                 "gs1 on letters",
                 vec![CustomFormat {
                     checksum: Some("gs1_mod10".into()),
-                    ..custom("x", "QZX-A#####")
+                    ..custom(id, "QZX-A#####")
                 }],
                 "identifiers.custom[0].checksum",
+                vec!["QZX-A#####", "gs1_mod10", id],
             ),
             (
                 "keep reaches the check digit",
@@ -1990,11 +2071,13 @@ mod tests {
                     ..luhn("QZX-######")
                 }],
                 "identifiers.custom[0].keep",
+                vec!["5", "QZX-######", "acme_employee"],
             ),
             (
                 "keep every position",
                 vec![CustomFormat { keep: 6, ..base() }],
                 "identifiers.custom[0].keep",
+                vec!["6", "QZX-######", "acme_employee"],
             ),
             (
                 "empty keyword",
@@ -2003,31 +2086,52 @@ mod tests {
                     ..base()
                 }],
                 "identifiers.custom[0].keywords[1]",
+                vec!["hush", "acme_employee"],
             ),
             (
                 "keyword too long",
                 vec![CustomFormat {
-                    keywords: vec!["hush".repeat(17)],
+                    keywords: vec![long_keyword.clone()],
                     ..base()
                 }],
                 "identifiers.custom[0].keywords[0]",
+                vec![&long_keyword],
+            ),
+            (
+                "contiguous only, one group, no checksum and no keyword",
+                vec![custom(id, "QZX######")],
+                "identifiers.custom[0].keywords",
+                vec!["QZX######", id],
+            ),
+            (
+                "contiguous only by separators, no checksum and no keyword",
+                vec![CustomFormat {
+                    separators: Some(vec!["".into()]),
+                    ..custom(id, "QZX-######")
+                }],
+                "identifiers.custom[0].keywords",
+                vec!["QZX-######", id],
             ),
         ];
-        for (name, entries, key) in cases {
+        for (name, entries, key, secrets) in cases {
             let err = IdentifierRule::new(None, &entries).map(|_| ()).unwrap_err();
             assert!(
                 matches!(&err, ConfigError::Invalid { key: k, path: None, .. } if k == key),
                 "{name}: {err:?}"
             );
             let msg = err.to_string();
-            for secret in ["QZ", "hush", "Hush", "HUSH", "acme"] {
-                assert!(!msg.contains(secret), "{name}: {msg}");
+            assert!(!secrets.is_empty(), "{name}");
+            for secret in secrets
+                .iter()
+                .chain(&["QZ", "hush", "Hush", "HUSH", "acme"])
+            {
+                assert!(!msg.contains(secret), "{name}: {secret:?} in {msg}");
             }
         }
         // The limits themselves are fine.
         let ok = [
-            custom(&"h".repeat(32), "######"),
-            custom("y", &format!("QZ{}", "#".repeat(62))),
+            custom(&"h".repeat(32), "QZX-######"),
+            custom("y", &format!("QZ-{}", "#".repeat(61))),
             CustomFormat {
                 keep: 4,
                 ..luhn("QZX-######")
@@ -2035,6 +2139,17 @@ mod tests {
             CustomFormat { keep: 5, ..base() },
             CustomFormat {
                 keywords: vec!["h".repeat(64)],
+                ..base()
+            },
+            // Contiguous only, but with a checksum or a keyword.
+            luhn("QZX######"),
+            CustomFormat {
+                keywords: vec!["staff".into()],
+                ..custom("y", "QZX######")
+            },
+            CustomFormat {
+                separators: Some(vec!["".into()]),
+                keywords: vec!["staff".into()],
                 ..base()
             },
         ];

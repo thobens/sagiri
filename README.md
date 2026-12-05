@@ -827,11 +827,11 @@ enabled = ["ch_ahv", "us_ssn"]
   SSN is off by default because it has no check digit: any `ddd-dd-dddd` with valid
   fields matches, which also covers some order and reference numbers. An unknown name is
   an error that names its position, such as `identifiers.enabled[0]`.
-- `[[identifiers.custom]]` describes an identifier format of your own, such as an employee,
+- `[[identifiers.custom]]` describes a custom identifier format, such as an employee,
   customer, contract or asset number (see below).
 - Unknown keys are errors, so that a typo does not silently disable protection.
 
-### Identifier formats of your own
+### Custom identifier formats
 
 Each `[[identifiers.custom]]` table adds one format. Custom formats run whenever
 `[rules] identifier` is on; `[identifiers] enabled` applies to the built-in formats only.
@@ -861,8 +861,8 @@ check digit.
     not two in a row. Any other character is an error.
 - `separators` lists what a value may have between its groups: `"-"`, `"."`, `"/"`,
   `" "` (also a no-break space) or `""` for none. A value uses one of them throughout.
-  Without the key, it is the separator character of the pattern, or `""` for a pattern
-  with one group.
+  When `separators` is omitted, it is the separator character of the pattern, or `""`
+  for a pattern with one group.
 - `checksum` names the check digit of the format. It needs a pattern of `#` and literals
   only, whose last digit is a `#`; that digit is the check digit and is recomputed in the
   replacement. Literal digits count for the checksum, literal letters do not.
@@ -870,7 +870,10 @@ check digit.
   code. It has to leave at least one position to replace besides the check digit.
 - Without a checksum, a value without separators is replaced only when one of
   `keywords` ends at most 16 characters before it, as a whole word in any case. With
-  no keywords, only the separated form is replaced.
+  no keywords, only the separated form is replaced. A format without a checksum whose
+  values can only stand without separators (a pattern with one group, or
+  `separators = [""]`) needs at least one keyword; without one it is an error, since it
+  would never replace anything.
 - An error names the entry and the key, such as `identifiers.custom[2].pattern`, never
   the value.
 

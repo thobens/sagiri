@@ -1754,8 +1754,8 @@ pattern = "CT ## ####"
             assert!(!msg.to_lowercase().contains("hush"), "{msg}");
         }
         // The second entry repeats the id of the first.
-        let src = "[[identifiers.custom]]\nid = \"hush\"\npattern = \"######\"\n\
-                   [[identifiers.custom]]\nid = \"hush\"\npattern = \"A#####\"\n";
+        let src = "[[identifiers.custom]]\nid = \"hush\"\npattern = \"###-###\"\n\
+                   [[identifiers.custom]]\nid = \"hush\"\npattern = \"A##-###\"\n";
         let msg = load_str(src).unwrap_err().to_string();
         assert!(msg.contains("identifiers.custom[1].id"), "{msg}");
         assert!(!msg.contains("hush"), "{msg}");
@@ -1801,7 +1801,11 @@ pattern = "CT ## ####"
             ),
             (
                 "[[identifiers.custom]]\nid = \"x\"\n".to_string(),
-                "missing key `pattern`",
+                "`identifiers.custom[0]`: missing key `pattern`",
+            ),
+            (
+                format!("{entry}\n[[identifiers.custom]]\npattern = \"###-###\"\n"),
+                "`identifiers.custom[1]`: missing key `id`",
             ),
         ];
         for (src, expected) in cases {
