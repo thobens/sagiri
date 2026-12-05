@@ -8,7 +8,7 @@
 //! [`TermRule::new`](crate::rules::term::TermRule::new) turn its entries into what an
 //! [`Engine`](crate::engine::Engine) uses, [`RuleToggles::enabled`] selects the rules, and
 //! [`IdentifierRule::new`](crate::rules::ident::IdentifierRule::new) takes the identifier
-//! formats of [`Identifiers::enabled`].
+//! formats of [`Identifiers::enabled`] and [`Identifiers::custom`].
 
 use std::ffi::OsString;
 use std::fmt;
@@ -104,8 +104,9 @@ impl ConfigError {
 /// [`Config::default`] is the configuration without a file: no allowlist, no terms,
 /// every rule on.
 ///
-/// `Debug` shows the number of `allow` entries, of `terms` and of the enabled identifier
-/// formats, never the entries themselves, and `rules` and `session` as they are.
+/// `Debug` shows the number of `allow` entries, of `terms`, of the enabled identifier
+/// formats and of the custom identifier formats, never the entries themselves, and
+/// `rules` and `session` as they are.
 #[derive(Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
@@ -132,19 +133,69 @@ impl fmt::Debug for Config {
                 "identifiers",
                 &self.identifiers.enabled.as_ref().map(Vec::len),
             )
+            .field("custom_identifiers", &self.identifiers.custom.len())
             .field("session", &self.session)
             .finish()
     }
 }
 
 /// The `[identifiers]` table: which identifier formats run.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+///
+/// `Debug` shows the number of entries of `custom`, never their content.
+#[derive(Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Identifiers {
     /// The ids of the built-in formats to run
     /// ([`BUILTIN`](crate::rules::ident::BUILTIN)). `None` runs the formats that are on by
     /// default; an empty list runs none.
     pub enabled: Option<Vec<String>>,
+    /// Formats of the user's own (`[[identifiers.custom]]`). They run whenever
+    /// `[rules] identifier` is on, whatever `enabled` says.
+    pub custom: Vec<CustomFormat>,
+}
+
+// Never prints a custom format: its pattern can carry an internal prefix.
+impl fmt::Debug for Identifiers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Identifiers")
+            .field("enabled", &self.enabled)
+            .field("custom", &self.custom.len())
+            .finish()
+    }
+}
+
+/// One entry of `[[identifiers.custom]]`: an identifier format of the user's own, as
+/// written in the file. [`IdFormat::parse`](crate::rules::ident::IdFormat::parse) checks
+/// it and describes the syntax.
+///
+/// `Debug` shows none of its content.
+#[derive(Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomFormat {
+    /// Name of the format, `[a-z0-9_]{1,32}`, part of the domain of the replacement.
+    pub id: String,
+    /// The positions and groups of a value, such as `EMP-######`.
+    pub pattern: String,
+    /// The separators a value may use between its groups (`""` for none); `None` for the
+    /// boundary character of the pattern.
+    #[serde(default)]
+    pub separators: Option<Vec<String>>,
+    /// `none`, `gs1_mod10` or `luhn`; `None` for `none`.
+    #[serde(default)]
+    pub checksum: Option<String>,
+    /// How many leading positions that are not literal the replacement keeps.
+    #[serde(default)]
+    pub keep: usize,
+    /// Without a checksum, the contiguous form is detected only after one of these words.
+    #[serde(default)]
+    pub keywords: Vec<String>,
+}
+
+// Never prints the entry: its id and pattern can name an internal prefix.
+impl fmt::Debug for CustomFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CustomFormat").finish_non_exhaustive()
+    }
 }
 
 /// Settings of session mode. Other binaries ignore them.
@@ -278,7 +329,9 @@ impl Config {
     /// - [`ConfigError::Toml`] for a syntax error, an unknown key or a value of the wrong
     ///   type.
     /// - [`ConfigError::Invalid`] for an entry of `allow` or `terms` that cannot be used,
-    ///   or an id in `[identifiers] enabled` that names no built-in format.
+    ///   an id in `[identifiers] enabled` that names no built-in format, or an entry of
+    ///   `[[identifiers.custom]]` that
+    ///   [`IdFormat::parse`](crate::rules::ident::IdFormat::parse) rejects.
     ///
     /// ```
     /// use sagiri_core::config::{Config, ConfigError};
@@ -300,6 +353,12 @@ impl Config {
     /// let err = Config::load(&path).unwrap_err();
     /// assert!(matches!(err, ConfigError::Invalid { ref key, .. } if key == "identifiers.enabled[1]"));
     /// assert!(!err.to_string().contains("xx_unknown"));
+    ///
+    /// std::fs::write(&path, "[[identifiers.custom]]\nid = \"acme\"\npattern = \"EMP-###\"\n")?;
+    /// let err = Config::load(&path).unwrap_err();
+    /// let key = "identifiers.custom[0].pattern";
+    /// assert!(matches!(err, ConfigError::Invalid { key: ref k, .. } if k == key));
+    /// assert!(!err.to_string().contains("EMP"));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
@@ -314,9 +373,11 @@ impl Config {
         // Validate entries now so that errors name the file.
         Allowlist::new(&config.allow).map_err(|e| e.with_path(path))?;
         crate::rules::term::validate_terms(&config.terms).map_err(|e| e.with_path(path))?;
-        if let Some(ids) = &config.identifiers.enabled {
-            crate::rules::ident::IdentifierRule::new(ids).map_err(|e| e.with_path(path))?;
-        }
+        crate::rules::ident::IdentifierRule::new(
+            config.identifiers.enabled.as_deref(),
+            &config.identifiers.custom,
+        )
+        .map_err(|e| e.with_path(path))?;
         Ok(config)
     }
 }
@@ -423,6 +484,8 @@ fn parse(src: &str, path: &Path) -> Result<Config, ConfigError> {
         // are replaced by ones built here.
         let detail = if e.message().starts_with("unknown field") {
             unknown_key(table.get_ref(), e.message(), start)
+        } else if let Some(missing) = missing_custom_key(table.get_ref(), e.message(), start) {
+            missing
         } else if let Some((key, expected)) = start.and_then(|o| locate(table.get_ref(), o)) {
             format!("`{key}`: {expected}")
         } else {
@@ -436,7 +499,17 @@ fn parse(src: &str, path: &Path) -> Result<Config, ConfigError> {
 const TOP_KEYS: [&str; 5] = ["allow", "terms", "rules", "identifiers", "session"];
 
 /// Keys of the `[identifiers]` table.
-const IDENTIFIERS_KEYS: [&str; 1] = ["enabled"];
+const IDENTIFIERS_KEYS: [&str; 2] = ["enabled", "custom"];
+
+/// Keys of an entry of `[[identifiers.custom]]`.
+const CUSTOM_KEYS: [&str; 6] = [
+    "id",
+    "pattern",
+    "separators",
+    "checksum",
+    "keep",
+    "keywords",
+];
 
 /// Keys of the `[session]` table.
 const SESSION_KEYS: [&str; 4] = ["hotkey", "primary", "notify", "tray"];
@@ -444,18 +517,14 @@ const SESSION_KEYS: [&str; 4] = ["hotkey", "primary", "notify", "tray"];
 /// Longest unknown key that an error message repeats.
 const MAX_SHOWN_KEY_LEN: usize = 32;
 
-/// The keys as serde lists them: "expected one of `a`, `b`", or "expected `a`" for a
-/// table with one key.
+/// The keys as serde lists them: "expected one of `a`, `b`, `c`", "expected `a` or `b`"
+/// for a table with two keys, or "expected `a`" for a table with one key.
 fn key_list(keys: &[&str]) -> String {
-    let list = keys
-        .iter()
-        .map(|k| format!("`{k}`"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    if keys.len() == 1 {
-        format!("expected {list}")
-    } else {
-        format!("expected one of {list}")
+    let quoted: Vec<String> = keys.iter().map(|k| format!("`{k}`")).collect();
+    match &quoted[..] {
+        [one] => format!("expected {one}"),
+        [a, b] => format!("expected {a} or {b}"),
+        _ => format!("expected one of {}", quoted.join(", ")),
     }
 }
 
@@ -466,17 +535,18 @@ fn key_list(keys: &[&str]) -> String {
 /// taken from the message, never text. The key is repeated only if it is short and made
 /// of ASCII letters, digits, `_` and `-`, so that a misplaced value or a control
 /// character is never printed.
-fn unknown_key(
-    table: &toml::de::DeTable<'_>,
+fn unknown_key<'a>(
+    table: &'a toml::de::DeTable<'a>,
     serde_message: &str,
     offset: Option<usize>,
 ) -> String {
     use toml::de::DeValue;
     let rule_ids: Vec<&str> = Kind::ALL.iter().map(|k| k.id()).collect();
-    let sections: [(Option<&str>, &[&str]); 4] = [
+    let sections: [(Option<&str>, &[&str]); 5] = [
         (None, &TOP_KEYS),
         (Some("rules"), &rule_ids),
         (Some("identifiers"), &IDENTIFIERS_KEYS),
+        (Some("identifiers.custom"), &CUSTOM_KEYS),
         (Some("session"), &SESSION_KEYS),
     ];
     let Some((name, list)) = sections.iter().find_map(|(name, keys)| {
@@ -485,17 +555,35 @@ fn unknown_key(
     }) else {
         return "unknown key".to_string();
     };
-    let section = match name {
-        None => Some(table),
-        Some(n) => match table.get(n).map(|v| v.get_ref()) {
-            Some(DeValue::Table(t)) => Some(t),
-            _ => None,
-        },
+    let sub_table = |t: &'a toml::de::DeTable<'a>, n: &str| match t.get(n).map(|v| v.get_ref()) {
+        Some(DeValue::Table(t)) => Some(t),
+        _ => None,
     };
-    let key = section.zip(offset).and_then(|(t, o)| {
-        t.iter()
-            .find(|(k, _)| k.span().contains(&o))
-            .map(|(k, _)| AsRef::<str>::as_ref(k.get_ref()).to_string())
+    // The tables the unknown key can be in: every entry for `[[identifiers.custom]]`.
+    let tables: Vec<&toml::de::DeTable<'_>> = match name {
+        None => vec![table],
+        Some("identifiers.custom") => sub_table(table, "identifiers")
+            .and_then(|t| match t.get("custom").map(|v| v.get_ref()) {
+                Some(DeValue::Array(items)) => Some(
+                    items
+                        .iter()
+                        .filter_map(|x| match x.get_ref() {
+                            DeValue::Table(t) => Some(t),
+                            _ => None,
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default(),
+        Some(n) => sub_table(table, n).into_iter().collect(),
+    };
+    let key = offset.and_then(|o| {
+        tables.iter().find_map(|t| {
+            t.iter()
+                .find(|(k, _)| k.span().contains(&o))
+                .map(|(k, _)| AsRef::<str>::as_ref(k.get_ref()).to_string())
+        })
     });
     match key {
         Some(key) if is_plain_key(&key) => {
@@ -536,26 +624,46 @@ fn locate(table: &toml::de::DeTable<'_>, offset: usize) -> Option<(String, &'sta
                     let rk: &str = rk.get_ref().as_ref();
                     (format!("rules.{rk}"), "expected a boolean")
                 }),
-            ("identifiers", DeValue::Table(identifiers)) => identifiers
-                .iter()
-                .find(|(_, x)| x.span().contains(&offset))
-                .map(|(ik, x)| {
-                    let ik: &str = ik.get_ref().as_ref();
-                    match (ik, x.get_ref()) {
-                        ("enabled", DeValue::Array(items)) => {
-                            match items.iter().position(|y| y.span().contains(&offset)) {
-                                Some(i) => (format!("identifiers.{ik}[{i}]"), "expected a string"),
-                                None => {
+            // The span of an `[[identifiers.custom]]` entry covers its header only, so
+            // look inside every entry first.
+            ("identifiers", DeValue::Table(identifiers)) => {
+                match identifiers.get("custom").map(|v| v.get_ref()) {
+                    Some(DeValue::Array(items)) => locate_custom(items, offset),
+                    _ => None,
+                }
+                .or_else(|| {
+                    identifiers
+                        .iter()
+                        .find(|(_, x)| x.span().contains(&offset))
+                        .map(|(ik, x)| {
+                            let ik: &str = ik.get_ref().as_ref();
+                            match (ik, x.get_ref()) {
+                                ("enabled", DeValue::Array(items)) => {
+                                    match items.iter().position(|y| y.span().contains(&offset)) {
+                                        Some(i) => {
+                                            (format!("identifiers.{ik}[{i}]"), "expected a string")
+                                        }
+                                        None => (
+                                            format!("identifiers.{ik}"),
+                                            "expected an array of strings",
+                                        ),
+                                    }
+                                }
+                                ("enabled", _) => {
                                     (format!("identifiers.{ik}"), "expected an array of strings")
                                 }
+                                ("custom", DeValue::Array(items)) => locate_custom(items, offset)
+                                    .unwrap_or_else(|| {
+                                        (format!("identifiers.{ik}"), "expected an array of tables")
+                                    }),
+                                ("custom", _) => {
+                                    (format!("identifiers.{ik}"), "expected an array of tables")
+                                }
+                                _ => (format!("identifiers.{ik}"), "invalid value"),
                             }
-                        }
-                        ("enabled", _) => {
-                            (format!("identifiers.{ik}"), "expected an array of strings")
-                        }
-                        _ => (format!("identifiers.{ik}"), "invalid value"),
-                    }
-                }),
+                        })
+                })
+            }
             ("session", DeValue::Table(session)) => session
                 .iter()
                 .find(|(_, x)| x.span().contains(&offset))
@@ -578,6 +686,69 @@ fn locate(table: &toml::de::DeTable<'_>, offset: usize) -> Option<(String, &'sta
         }
     }
     None
+}
+
+/// The message for a key that an entry of `[[identifiers.custom]]` needs and lacks, if
+/// that is what `serde_message` reports. Only the name of a field of [`CustomFormat`] is
+/// taken from the message.
+fn missing_custom_key(
+    table: &toml::de::DeTable<'_>,
+    serde_message: &str,
+    offset: Option<usize>,
+) -> Option<String> {
+    use toml::de::DeValue;
+    let name = CUSTOM_KEYS
+        .iter()
+        .find(|k| serde_message.starts_with(&format!("missing field `{k}`")))?;
+    let index = match table.get("identifiers").map(|v| v.get_ref()) {
+        Some(DeValue::Table(t)) => match t.get("custom").map(|v| v.get_ref()) {
+            Some(DeValue::Array(items)) => {
+                offset.and_then(|o| items.iter().position(|x| x.span().contains(&o)))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    Some(match index {
+        Some(i) => format!("`identifiers.custom[{i}]`: missing key `{name}`"),
+        None => format!("`identifiers.custom`: missing key `{name}`"),
+    })
+}
+
+/// The key in `[[identifiers.custom]]` whose value contains `offset`, and what is expected
+/// there.
+fn locate_custom(
+    items: &[toml::Spanned<toml::de::DeValue<'_>>],
+    offset: usize,
+) -> Option<(String, &'static str)> {
+    use toml::de::DeValue;
+    items.iter().enumerate().find_map(|(i, item)| {
+        let DeValue::Table(entry) = item.get_ref() else {
+            return item
+                .span()
+                .contains(&offset)
+                .then(|| (format!("identifiers.custom[{i}]"), "expected a table"));
+        };
+        entry
+            .iter()
+            .find(|(_, x)| x.span().contains(&offset))
+            .map(|(k, x)| {
+                let k: &str = k.get_ref().as_ref();
+                let key = format!("identifiers.custom[{i}].{k}");
+                match (k, x.get_ref()) {
+                    ("separators" | "keywords", DeValue::Array(list)) => {
+                        match list.iter().position(|y| y.span().contains(&offset)) {
+                            Some(j) => (format!("{key}[{j}]"), "expected a string"),
+                            None => (key, "expected an array of strings"),
+                        }
+                    }
+                    ("separators" | "keywords", _) => (key, "expected an array of strings"),
+                    ("id" | "pattern" | "checksum", _) => (key, "expected a string"),
+                    ("keep", _) => (key, "expected an integer from 0"),
+                    _ => (key, "invalid value"),
+                }
+            })
+    })
 }
 
 /// Longest domain of a wildcard entry: a name below it is at most 253 bytes.
@@ -960,6 +1131,10 @@ phone = false
             ("zz = 1", &TOP_KEYS[..]),
             ("[rules]\nzz = 1", &rule_ids[..]),
             ("[identifiers]\nzz = 1", &IDENTIFIERS_KEYS[..]),
+            (
+                "[[identifiers.custom]]\nid = \"a\"\npattern = \"######\"\nzz = 1",
+                &CUSTOM_KEYS[..],
+            ),
             ("[session]\nzz = 1", &SESSION_KEYS[..]),
         ] {
             let msg = serde_message(src);
@@ -1429,6 +1604,11 @@ tray = false
             },
             identifiers: Identifiers {
                 enabled: Some(vec!["us_ssn".into(), "ch_ahv".into()]),
+                custom: vec![CustomFormat {
+                    id: "canary_ident".into(),
+                    pattern: "CANARYP-######".into(),
+                    ..CustomFormat::default()
+                }],
             },
             session: SessionConfig {
                 hotkey: Some("ctrl+alt+F7".into()),
@@ -1444,6 +1624,20 @@ tray = false
         assert!(out.contains("terms: 1"), "{out}");
         assert!(out.contains("identifiers: Some(2)"), "{out}");
         assert!(!out.contains("us_ssn"), "{out}");
+        assert!(out.contains("custom_identifiers: 1"), "{out}");
+        assert!(!out.contains("canary_ident"), "{out}");
+        assert!(!out.contains("CANARYP"), "{out}");
+        let out = format!("{:?}", config.identifiers);
+        assert!(out.contains("custom: 1"), "{out}");
+        assert!(
+            !out.contains("canary_ident") && !out.contains("CANARYP"),
+            "{out}"
+        );
+        let out = format!("{:?}", config.identifiers.custom);
+        assert!(
+            !out.contains("canary_ident") && !out.contains("CANARYP"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -1480,6 +1674,146 @@ tray = false
     }
 
     #[test]
+    fn custom_identifiers_parse() {
+        let c = load_str(
+            r#"
+[[identifiers.custom]]
+id = "acme_employee"
+pattern = "EMP-######"
+separators = ["-", ""]
+checksum = "luhn"
+keep = 0
+keywords = []
+
+[[identifiers.custom]]
+id = "acme_contract"
+pattern = "CT ## ####"
+"#,
+        )
+        .unwrap();
+        assert_eq!(c.identifiers.enabled, None);
+        assert_eq!(
+            c.identifiers.custom,
+            vec![
+                CustomFormat {
+                    id: "acme_employee".into(),
+                    pattern: "EMP-######".into(),
+                    separators: Some(vec!["-".into(), "".into()]),
+                    checksum: Some("luhn".into()),
+                    keep: 0,
+                    keywords: Vec::new(),
+                },
+                CustomFormat {
+                    id: "acme_contract".into(),
+                    pattern: "CT ## ####".into(),
+                    ..CustomFormat::default()
+                },
+            ]
+        );
+        assert!(load_str("").unwrap().identifiers.custom.is_empty());
+    }
+
+    #[test]
+    fn invalid_custom_identifier_names_the_file_and_key() {
+        // One case per field; `IdFormat::parse` has a case per rule.
+        let cases = [
+            (
+                "id = \"Hush\"\npattern = \"######\"",
+                "identifiers.custom[0].id",
+            ),
+            (
+                "id = \"x\"\npattern = \"HUSH-#####\"",
+                "identifiers.custom[0].pattern",
+            ),
+            (
+                "id = \"x\"\npattern = \"######\"\nseparators = [\"hush\"]",
+                "identifiers.custom[0].separators[0]",
+            ),
+            (
+                "id = \"x\"\npattern = \"######\"\nchecksum = \"hush\"",
+                "identifiers.custom[0].checksum",
+            ),
+            (
+                "id = \"x\"\npattern = \"######\"\nkeep = 6",
+                "identifiers.custom[0].keep",
+            ),
+            (
+                "id = \"x\"\npattern = \"######\"\nkeywords = [\"\"]",
+                "identifiers.custom[0].keywords[0]",
+            ),
+        ];
+        for (entry, key) in cases {
+            let src = format!("[[identifiers.custom]]\n{entry}\n");
+            let e = load_str(&src).unwrap_err();
+            assert!(
+                matches!(&e, ConfigError::Invalid { key: k, path: Some(_), .. } if k == key),
+                "{entry}: {e:?}"
+            );
+            let msg = e.to_string();
+            assert!(msg.contains("config.toml") && msg.contains(key), "{msg}");
+            assert!(!msg.to_lowercase().contains("hush"), "{msg}");
+        }
+        // The second entry repeats the id of the first.
+        let src = "[[identifiers.custom]]\nid = \"hush\"\npattern = \"######\"\n\
+                   [[identifiers.custom]]\nid = \"hush\"\npattern = \"A#####\"\n";
+        let msg = load_str(src).unwrap_err().to_string();
+        assert!(msg.contains("identifiers.custom[1].id"), "{msg}");
+        assert!(!msg.contains("hush"), "{msg}");
+    }
+
+    #[test]
+    fn custom_identifiers_structure_errors_name_the_key_and_hide_values() {
+        let entry = "[[identifiers.custom]]\nid = \"x\"\npattern = \"######\"\n";
+        let cases = [
+            (
+                "[identifiers]\ncustom = \"hush1\"".to_string(),
+                "`identifiers.custom`: expected an array of tables",
+            ),
+            (
+                "[identifiers]\ncustom = [\"hush2\"]".to_string(),
+                "`identifiers.custom[0]`: expected a table",
+            ),
+            (
+                format!("{entry}keep = -1"),
+                "`identifiers.custom[0].keep`: expected an integer from 0",
+            ),
+            (
+                format!("{entry}keep = \"hush3\""),
+                "`identifiers.custom[0].keep`: expected an integer from 0",
+            ),
+            (
+                format!("{entry}separators = \"hush4\""),
+                "`identifiers.custom[0].separators`: expected an array of strings",
+            ),
+            (
+                format!(
+                    "{entry}\n[[identifiers.custom]]\nid = \"y\"\npattern = \"######\"\nkeywords = [\"ok\", 5]"
+                ),
+                "`identifiers.custom[1].keywords[1]`: expected a string",
+            ),
+            (
+                format!("{entry}checksum = 5"),
+                "`identifiers.custom[0].checksum`: expected a string",
+            ),
+            (
+                format!("{entry}hush5 = 1"),
+                "unknown key `hush5`, expected one of `id`, `pattern`",
+            ),
+            (
+                "[[identifiers.custom]]\nid = \"x\"\n".to_string(),
+                "missing key `pattern`",
+            ),
+        ];
+        for (src, expected) in cases {
+            let msg = load_str(&src).unwrap_err().to_string();
+            assert!(msg.contains(expected), "{src}: {msg}");
+            assert!(msg.contains("config.toml"), "{msg}");
+            if !expected.contains("hush") {
+                assert!(!msg.contains("hush"), "{msg}");
+            }
+        }
+    }
+    #[test]
     fn identifiers_structure_errors_name_the_key_and_hide_values() {
         let cases = [
             ("identifiers = \"hush1\"", "`identifiers`: expected a table"),
@@ -1497,7 +1831,7 @@ tray = false
             ),
             (
                 "[identifiers]\nhush4 = 1",
-                "unknown key `hush4`, expected `enabled`",
+                "unknown key `hush4`, expected `enabled` or `custom`",
             ),
         ];
         for (src, expected) in cases {

@@ -827,7 +827,58 @@ enabled = ["ch_ahv", "us_ssn"]
   SSN is off by default because it has no check digit: any `ddd-dd-dddd` with valid
   fields matches, which also covers some order and reference numbers. An unknown name is
   an error that names its position, such as `identifiers.enabled[0]`.
+- `[[identifiers.custom]]` describes an identifier format of your own, such as an employee,
+  customer, contract or asset number (see below).
 - Unknown keys are errors, so that a typo does not silently disable protection.
+
+### Identifier formats of your own
+
+Each `[[identifiers.custom]]` table adds one format. Custom formats run whenever
+`[rules] identifier` is on; `[identifiers] enabled` applies to the built-in formats only.
+
+```toml
+[[identifiers.custom]]
+id = "acme_employee"      # a-z, 0-9 and _, at most 32 characters; unique
+pattern = "EMP-######"    # the shape of a value, see below
+separators = ["-", ""]    # optional: what may stand between the groups
+checksum = "luhn"         # optional: "none" (default), "gs1_mod10" or "luhn"
+keep = 0                  # optional: leading replaced positions kept as they are
+keywords = []             # optional: words before a contiguous value without a checksum
+```
+
+With this table, `EMP-123455` and `EMP123455` are replaced, by `EMP-002964` and
+`EMP002964` with the test key. `EMP-123456` stays, since its last digit is not the Luhn
+check digit.
+
+- `pattern` has one character per position of a value, at most 64 characters:
+  - `#` is a digit, `A` a letter, `?` a letter or digit. The replacement draws these
+    positions anew, and the pattern needs at least 6 of them.
+  - Any other ASCII letter or digit is a literal and stays as it is, in either case:
+    `EMP` stays `EMP`. `\A` is the literal letter `A`; `\` before anything else is an
+    error.
+  - A space, `-`, `.` or `/` separates two groups: `"756.####.####.##"` has the groups
+    3-4-4-2. One pattern uses one kind of these characters, not at its start or end and
+    not two in a row. Any other character is an error.
+- `separators` lists what a value may have between its groups: `"-"`, `"."`, `"/"`,
+  `" "` (also a no-break space) or `""` for none. A value uses one of them throughout.
+  Without the key, it is the separator character of the pattern, or `""` for a pattern
+  with one group.
+- `checksum` names the check digit of the format. It needs a pattern of `#` and literals
+  only, whose last digit is a `#`; that digit is the check digit and is recomputed in the
+  replacement. Literal digits count for the checksum, literal letters do not.
+- `keep` keeps the first positions of `#`, `A` or `?`, such as a site or department
+  code. It has to leave at least one position to replace besides the check digit.
+- Without a checksum, a value without separators is replaced only when one of
+  `keywords` ends at most 16 characters before it, as a whole word in any case. With
+  no keywords, only the separated form is replaced.
+- An error names the entry and the key, such as `identifiers.custom[2].pattern`, never
+  the value.
+
+A pattern without a checksum and with few literals, such as `"######"` with a keyword
+or `"###-###"`, also matches unrelated numbers, which are then replaced as well. A
+checksum and a literal prefix keep a pattern narrow. The replacement of a custom format
+differs from that of a built-in format for the same value, and a value that a built-in
+format matches gets the replacement of the built-in format.
 
 ### Session settings
 

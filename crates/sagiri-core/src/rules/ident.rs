@@ -1,16 +1,19 @@
-//! Identifier rule: national identifiers, each described by an [`IdFormat`].
+//! Identifier rule: national identifiers and formats of the user's own, each described by
+//! an [`IdFormat`].
 //!
 //! A format lists the positions of the value, the separators that may stand between its
 //! groups, the positions that hold check characters, the checksum over them and the
 //! constraints on its fields. One rule, [`IdentifierRule`], runs a list of formats: a new
-//! format is a new description in [`BUILTIN`], not a new rule.
+//! format is a new description in [`BUILTIN`], or one the user writes in the config
+//! ([`IdFormat::parse`]), not a new rule.
 
+use std::borrow::Cow;
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 
-use crate::config::ConfigError;
+use crate::config::{ConfigError, CustomFormat};
 use crate::pseudo::DetStream;
 use crate::rule::{Context, Kind, Rule};
 
@@ -26,6 +29,18 @@ pub enum Pos {
     /// This ASCII letter or digit, kept in the replacement. A letter matches in either
     /// case.
     Lit(char),
+}
+
+impl Pos {
+    /// True for a literal that is a digit.
+    fn is_digit_literal(self) -> bool {
+        matches!(self, Pos::Lit(c) if c.is_ascii_digit())
+    }
+
+    /// True for a literal that is a letter.
+    fn is_letter_literal(self) -> bool {
+        matches!(self, Pos::Lit(c) if c.is_ascii_alphabetic())
+    }
 }
 
 /// A separator that may stand between the groups of an identifier.
@@ -57,10 +72,10 @@ impl Sep {
 
 /// How the groups of an identifier may be joined. A value uses one separator character
 /// between all its groups, or none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Separators {
     /// The separators that may stand between the groups.
-    pub between: &'static [Sep],
+    pub between: Cow<'static, [Sep]>,
     /// Whether the groups may also stand without a separator (the contiguous form).
     pub contiguous: bool,
 }
@@ -68,7 +83,7 @@ pub struct Separators {
 /// The checksum over the canonical form of an identifier.
 ///
 /// The check characters stand at the positions of [`IdFormat::check`]; the checksum is
-/// computed over the other positions, left to right.
+/// computed over the other positions, left to right, without the literal letters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Checksum {
@@ -77,6 +92,10 @@ pub enum Checksum {
     /// The GS1 (EAN-13) mod 10 check digit: digits weighted 3 and 1 alternately from the
     /// right, the check digit makes the sum a multiple of 10. One check position.
     Gs1Mod10,
+    /// The Luhn check digit, as on payment cards: from the right, every second digit is
+    /// doubled (less 9 if above 9), the check digit makes the sum a multiple of 10. One
+    /// check position, the last digit.
+    Luhn,
 }
 
 impl Checksum {
@@ -97,6 +116,10 @@ impl Checksum {
                     .sum();
                 Some(vec![b'0' + ((10 - sum % 10) % 10) as u8])
             }
+            Checksum::Luhn => payload
+                .iter()
+                .all(u8::is_ascii_digit)
+                .then(|| vec![super::card::luhn_check_digit(payload)]),
         }
     }
 
@@ -105,7 +128,7 @@ impl Checksum {
     fn len(self) -> usize {
         match self {
             Checksum::None => 0,
-            Checksum::Gs1Mod10 => 1,
+            Checksum::Gs1Mod10 | Checksum::Luhn => 1,
         }
     }
 }
@@ -165,39 +188,50 @@ fn decimal(field: &[u8]) -> Option<u64> {
 
 /// When the contiguous form of an identifier, without separators, is detected. A
 /// separated form is always detected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Bare {
     /// Wherever it stands.
     Always,
     /// Only when one of these words ends at most 16 characters before the value. A word
     /// counts as a whole word, in any case.
-    AfterKeyword(&'static [&'static str]),
+    AfterKeyword(Cow<'static, [Cow<'static, str>]>),
 }
 
 /// Characters between the end of a keyword and the start of a contiguous value.
 const KEYWORD_DISTANCE: usize = 16;
 
-/// The description of one identifier format.
+/// The description of one identifier format: a built-in one ([`BUILTIN`]) or one of the
+/// user's own ([`IdFormat::parse`]).
+///
+/// `Debug` shows the content of the format. A format of the user's own can carry an
+/// internal prefix, so it is not printed where a log could keep it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdFormat {
-    /// Stable machine name, the name in `[identifiers] enabled`. It is part of the domain
-    /// of the replacement (`id/<id>`) and never changes once shipped.
-    pub id: &'static str,
+    /// Stable machine name, the name in `[identifiers] enabled` or the `id` of a
+    /// `[[identifiers.custom]]` entry. It is part of the domain of the replacement
+    /// (`id/<id>`, or `id-custom/<id>` for a format of the user's own) and never changes
+    /// once shipped.
+    pub id: Cow<'static, str>,
+    /// True for a format of the user's own; its domain is `id-custom/<id>`.
+    pub custom: bool,
     /// The canonical value as a sequence of groups of positions.
-    pub groups: &'static [&'static [Pos]],
+    pub groups: Cow<'static, [Cow<'static, [Pos]>]>,
     /// The separators between the groups.
     pub separators: Separators,
     /// The checksum over the canonical form.
     pub checksum: Checksum,
     /// The positions of the canonical form that hold the check characters, as many as the
     /// checksum computes.
-    pub check: &'static [usize],
+    pub check: Cow<'static, [usize]>,
     /// Conditions on fields of the canonical form. Two constraints are on the same field
     /// or on fields without a common position, and only on positions that are neither
-    /// literal nor check positions.
-    pub constraints: &'static [Constraint],
+    /// literal nor check positions, nor among the first `keep`.
+    pub constraints: Cow<'static, [Constraint]>,
     /// When the contiguous form is detected.
     pub bare: Bare,
+    /// How many of the leading positions that are neither literal nor check positions
+    /// the replacement keeps. Below the number of such positions.
+    pub keep: usize,
 }
 
 const D: Pos = Pos::Digit;
@@ -206,21 +240,23 @@ const D: Pos = Pos::Digit;
 /// GS1 check digit, in groups of 3, 4, 4 and 2 (`756.1234.5678.97`). Groups are joined by
 /// `.` or a group space, or stand together. On by default.
 pub const CH_AHV: IdFormat = IdFormat {
-    id: "ch_ahv",
-    groups: &[
-        &[Pos::Lit('7'), Pos::Lit('5'), Pos::Lit('6')],
-        &[D, D, D, D],
-        &[D, D, D, D],
-        &[D, D],
-    ],
+    id: Cow::Borrowed("ch_ahv"),
+    custom: false,
+    groups: Cow::Borrowed(&[
+        Cow::Borrowed(&[Pos::Lit('7'), Pos::Lit('5'), Pos::Lit('6')]),
+        Cow::Borrowed(&[D, D, D, D]),
+        Cow::Borrowed(&[D, D, D, D]),
+        Cow::Borrowed(&[D, D]),
+    ]),
     separators: Separators {
-        between: &[Sep::Dot, Sep::Space],
+        between: Cow::Borrowed(&[Sep::Dot, Sep::Space]),
         contiguous: true,
     },
     checksum: Checksum::Gs1Mod10,
-    check: &[12],
-    constraints: &[],
+    check: Cow::Borrowed(&[12]),
+    constraints: Cow::Borrowed(&[]),
     bare: Bare::Always,
+    keep: 0,
 };
 
 /// The US social security number: 9 digits in groups of 3, 2 and 4 (`219-09-9999`),
@@ -229,15 +265,20 @@ pub const CH_AHV: IdFormat = IdFormat {
 /// form is detected only after a keyword such as `SSN`. Off by default: any `ddd-dd-dddd`
 /// with valid fields matches, which also covers some order and reference numbers.
 pub const US_SSN: IdFormat = IdFormat {
-    id: "us_ssn",
-    groups: &[&[D, D, D], &[D, D], &[D, D, D, D]],
+    id: Cow::Borrowed("us_ssn"),
+    custom: false,
+    groups: Cow::Borrowed(&[
+        Cow::Borrowed(&[D, D, D]),
+        Cow::Borrowed(&[D, D]),
+        Cow::Borrowed(&[D, D, D, D]),
+    ]),
     separators: Separators {
-        between: &[Sep::Hyphen, Sep::Space],
+        between: Cow::Borrowed(&[Sep::Hyphen, Sep::Space]),
         contiguous: true,
     },
     checksum: Checksum::None,
-    check: &[],
-    constraints: &[
+    check: Cow::Borrowed(&[]),
+    constraints: Cow::Borrowed(&[
         Constraint::NotEqual {
             at: 0..3,
             value: "000",
@@ -259,14 +300,15 @@ pub const US_SSN: IdFormat = IdFormat {
             at: 5..9,
             value: "0000",
         },
-    ],
-    bare: Bare::AfterKeyword(&[
-        "SSN",
-        "SSNs",
-        "social security",
-        "social security number",
-        "social security no",
     ]),
+    bare: Bare::AfterKeyword(Cow::Borrowed(&[
+        Cow::Borrowed("SSN"),
+        Cow::Borrowed("SSNs"),
+        Cow::Borrowed("social security"),
+        Cow::Borrowed("social security number"),
+        Cow::Borrowed("social security no"),
+    ])),
+    keep: 0,
 };
 
 /// Every built-in format, in the order the rule tries them.
@@ -284,10 +326,14 @@ enum Style {
 
 /// A format ready to run: its positions flattened and one regex per separator style.
 struct Compiled {
-    format: &'static IdFormat,
+    format: IdFormat,
     positions: Vec<Pos>,
-    /// Canonical positions that are drawn: neither literal nor check positions.
+    /// Canonical positions that are drawn: neither literal nor check positions, nor among
+    /// the first `keep` of those.
     drawn: Vec<usize>,
+    /// Canonical positions the checksum is computed over: neither check positions nor
+    /// literal letters.
+    summed: Vec<usize>,
     styles: Vec<(Style, Regex)>,
     /// The distinct fields of the constraints, in order of first appearance.
     fields: Vec<Range<usize>>,
@@ -306,7 +352,7 @@ fn pos_pattern(p: Pos) -> String {
 }
 
 impl Compiled {
-    fn new(format: &'static IdFormat) -> Self {
+    fn new(format: IdFormat) -> Self {
         let positions: Vec<Pos> = format
             .groups
             .iter()
@@ -314,6 +360,10 @@ impl Compiled {
             .collect();
         let drawn = (0..positions.len())
             .filter(|i| !matches!(positions[*i], Pos::Lit(_)) && !format.check.contains(i))
+            .skip(format.keep)
+            .collect();
+        let summed = (0..positions.len())
+            .filter(|i| !positions[*i].is_letter_literal() && !format.check.contains(i))
             .collect();
         let groups: Vec<String> = format
             .groups
@@ -323,7 +373,7 @@ impl Compiled {
         let mut styles = Vec::new();
         let build = |sep: &str| Regex::new(&groups.join(sep)).expect("identifier regex");
         if format.groups.len() > 1 {
-            for sep in format.separators.between {
+            for sep in format.separators.between.iter() {
                 for &c in sep.chars() {
                     styles.push((Style::Sep(c), build(&regex::escape(&c.to_string()))));
                 }
@@ -333,7 +383,7 @@ impl Compiled {
             styles.push((Style::Contiguous, build("")));
         }
         let mut fields: Vec<Range<usize>> = Vec::new();
-        for c in format.constraints {
+        for c in format.constraints.iter() {
             if !fields.contains(c.at()) {
                 fields.push(c.at().clone());
             }
@@ -342,6 +392,7 @@ impl Compiled {
             format,
             positions,
             drawn,
+            summed,
             styles,
             fields,
         }
@@ -365,14 +416,9 @@ impl Compiled {
             .all(|c| c.holds(&canon[c.at().clone()]))
     }
 
-    /// The canonical form without its check positions.
+    /// The characters of the canonical form that the checksum is computed over.
     fn payload(&self, canon: &[u8]) -> Vec<u8> {
-        canon
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !self.format.check.contains(i))
-            .map(|(_, &c)| c)
-            .collect()
+        self.summed.iter().map(|&i| canon[i]).collect()
     }
 
     fn checksum_holds(&self, canon: &[u8]) -> bool {
@@ -420,7 +466,7 @@ impl Compiled {
         if !self.valid(&canonical(&text[m], style)) {
             return false;
         }
-        match (style, self.format.bare) {
+        match (style, &self.format.bare) {
             (Style::Contiguous, Bare::AfterKeyword(words)) => keyword_before(text, s, words),
             _ => true,
         }
@@ -619,7 +665,7 @@ fn canonical(s: &str, style: Style) -> Vec<u8> {
 
 /// True if one of `words` ends at most [`KEYWORD_DISTANCE`] characters before byte
 /// offset `start` of `text`, as a whole word and in any case.
-fn keyword_before(text: &str, start: usize, words: &[&str]) -> bool {
+fn keyword_before(text: &str, start: usize, words: &[Cow<'static, str>]) -> bool {
     let longest = words.iter().map(|w| w.chars().count()).max().unwrap_or(0);
     let from = text[..start]
         .char_indices()
@@ -646,10 +692,276 @@ fn keyword_before(text: &str, start: usize, words: &[&str]) -> bool {
     })
 }
 
-static COMPILED: LazyLock<Vec<Compiled>> =
-    LazyLock::new(|| BUILTIN.iter().map(Compiled::new).collect());
+/// Longest `pattern` of a format of the user's own, in characters.
+const MAX_PATTERN_LEN: usize = 64;
 
-/// Detects and replaces national identifiers of a list of [`IdFormat`]s.
+/// Fewest positions of a format of the user's own that are not literal.
+const MIN_OPEN_POSITIONS: usize = 6;
+
+/// Longest `id` of a format of the user's own, in bytes.
+const MAX_CUSTOM_ID_LEN: usize = 32;
+
+/// Longest keyword of a format of the user's own, in characters.
+const MAX_KEYWORD_LEN: usize = 64;
+
+/// The groups of `pattern` and its boundary character, or a fixed text that says what is
+/// wrong with it. See [`IdFormat::parse`] for the syntax.
+fn parse_pattern(pattern: &str) -> Result<(Vec<Vec<Pos>>, Option<char>), &'static str> {
+    if pattern.is_empty() {
+        return Err("is empty");
+    }
+    if pattern.chars().count() > MAX_PATTERN_LEN {
+        return Err("is longer than 64 characters");
+    }
+    let mut groups: Vec<Vec<Pos>> = vec![Vec::new()];
+    let mut boundary: Option<char> = None;
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        let pos = match c {
+            '\\' => match chars.next() {
+                Some('A') => Pos::Lit('A'),
+                Some(_) => return Err("has `\\` before a character other than `A`"),
+                None => return Err("ends with `\\`"),
+            },
+            '#' => Pos::Digit,
+            'A' => Pos::Letter,
+            '?' => Pos::Alnum,
+            ' ' | '-' | '.' | '/' => {
+                if groups.last().is_some_and(Vec::is_empty) {
+                    return Err(if groups.len() == 1 {
+                        "starts with a group boundary"
+                    } else {
+                        "has two group boundaries in a row"
+                    });
+                }
+                if boundary.is_some_and(|b| b != c) {
+                    return Err("has more than one kind of group boundary");
+                }
+                boundary = Some(c);
+                groups.push(Vec::new());
+                continue;
+            }
+            c if c.is_ascii_alphanumeric() => Pos::Lit(c),
+            _ => {
+                return Err("has a character that is neither an ASCII letter or digit \
+                     nor one of `#`, `?`, `\\`, ` `, `-`, `.`, `/`");
+            }
+        };
+        if let Some(g) = groups.last_mut() {
+            g.push(pos);
+        }
+    }
+    if groups.last().is_some_and(Vec::is_empty) {
+        return Err("ends with a group boundary");
+    }
+    Ok((groups, boundary))
+}
+
+/// The separator style of a boundary character of a pattern or an entry of `separators`.
+fn sep_of(c: char) -> Option<Sep> {
+    match c {
+        ' ' => Some(Sep::Space),
+        '-' => Some(Sep::Hyphen),
+        '.' => Some(Sep::Dot),
+        '/' => Some(Sep::Slash),
+        _ => None,
+    }
+}
+
+impl IdFormat {
+    /// The format described by `entry`, the entry at `index` of `[[identifiers.custom]]`.
+    ///
+    /// The `pattern` gives one position per character: `#` a digit, `A` a letter, `?` a
+    /// letter or digit, `\A` the literal letter `A`, any other ASCII letter or digit itself
+    /// as a literal, kept in the replacement. A space, `-`, `.` or `/` is a group boundary;
+    /// one pattern uses one of them. Which separators a value may use between the groups
+    /// comes from `separators` (`""` for the contiguous form), by default the boundary
+    /// character of the pattern, or `[""]` for a pattern without one.
+    ///
+    /// The `checksum` (`none`, `gs1_mod10` or `luhn`) needs a pattern whose positions are
+    /// all digits apart from literal letters; its check digit is the last digit, which
+    /// must be a `#`. Without a checksum, the contiguous form of a value is detected only
+    /// after one of the `keywords`. The replacement keeps the first `keep` positions that
+    /// are not literal. The domain of the replacement is `id-custom/<id>`.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Invalid`] with key `identifiers.custom[index].<field>`, such as
+    /// `identifiers.custom[2].pattern`, no path and a fixed text for an entry that cannot
+    /// be used. The message never repeats a value of the entry.
+    ///
+    /// ```
+    /// use sagiri_core::config::{ConfigError, CustomFormat};
+    /// use sagiri_core::rules::ident::{Checksum, IdFormat};
+    ///
+    /// let entry = CustomFormat {
+    ///     id: "acme_employee".into(),
+    ///     pattern: "EMP-######".into(),
+    ///     separators: Some(vec!["-".into(), "".into()]),
+    ///     checksum: Some("luhn".into()),
+    ///     ..CustomFormat::default()
+    /// };
+    /// let format = IdFormat::parse(&entry, 0)?;
+    /// assert_eq!(format.groups.len(), 2);
+    /// assert_eq!(format.checksum, Checksum::Luhn);
+    /// assert_eq!(&format.check[..], [8]);
+    ///
+    /// let short = CustomFormat { pattern: "EMP-#####".into(), ..entry };
+    /// let err = IdFormat::parse(&short, 2).unwrap_err();
+    /// let key = "identifiers.custom[2].pattern";
+    /// assert!(matches!(err, ConfigError::Invalid { key: ref k, .. } if k == key));
+    /// assert!(!err.to_string().contains("EMP"));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn parse(entry: &CustomFormat, index: usize) -> Result<IdFormat, ConfigError> {
+        let bad = |field: &str, reason| {
+            ConfigError::invalid(format!("identifiers.custom[{index}].{field}"), reason)
+        };
+        let id = &entry.id;
+        if id.is_empty()
+            || id.len() > MAX_CUSTOM_ID_LEN
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return Err(bad("id", "expected 1 to 32 characters a-z, 0-9 or _"));
+        }
+        if BUILTIN.iter().any(|f| f.id == id.as_str()) {
+            return Err(bad("id", "is the id of a built-in format"));
+        }
+        let (groups, boundary) = parse_pattern(&entry.pattern).map_err(|r| bad("pattern", r))?;
+        let positions: Vec<Pos> = groups.iter().flatten().copied().collect();
+        let open = positions
+            .iter()
+            .filter(|p| !matches!(p, Pos::Lit(_)))
+            .count();
+        if open == 0 {
+            return Err(bad("pattern", "has no `#`, `A` or `?`"));
+        }
+        if open < MIN_OPEN_POSITIONS {
+            return Err(bad(
+                "pattern",
+                "has fewer than 6 positions of `#`, `A` or `?`",
+            ));
+        }
+        let separators = match &entry.separators {
+            None => Separators {
+                between: boundary.and_then(sep_of).into_iter().collect(),
+                contiguous: boundary.is_none(),
+            },
+            Some(list) => {
+                if list.is_empty() {
+                    return Err(bad("separators", "expected at least one entry"));
+                }
+                let mut between = Vec::new();
+                let mut contiguous = false;
+                for (j, s) in list.iter().enumerate() {
+                    let mut chars = s.chars();
+                    match (chars.next(), chars.next()) {
+                        (None, _) => contiguous = true,
+                        (Some(c), None) if sep_of(c).is_some() => {
+                            between.extend(sep_of(c).filter(|sep| !between.contains(sep)));
+                        }
+                        _ => {
+                            return Err(bad(
+                                &format!("separators[{j}]"),
+                                r#"expected "", "-", ".", "/" or " ""#,
+                            ));
+                        }
+                    }
+                }
+                Separators {
+                    between: Cow::Owned(between),
+                    contiguous,
+                }
+            }
+        };
+        let checksum = match entry.checksum.as_deref().unwrap_or("none") {
+            "none" => Checksum::None,
+            "gs1_mod10" => Checksum::Gs1Mod10,
+            "luhn" => Checksum::Luhn,
+            _ => {
+                return Err(bad("checksum", r#"expected "none", "gs1_mod10" or "luhn""#));
+            }
+        };
+        let check = match checksum {
+            Checksum::None => Vec::new(),
+            _ => {
+                let digits_only = positions
+                    .iter()
+                    .all(|p| matches!(p, Pos::Digit | Pos::Lit(_)));
+                let last_digit = positions
+                    .iter()
+                    .rposition(|&p| p == Pos::Digit || p.is_digit_literal());
+                match last_digit {
+                    Some(i) if digits_only && positions[i] == Pos::Digit => vec![i],
+                    _ => {
+                        return Err(bad(
+                            "checksum",
+                            "does not fit the pattern: it needs `#` and literals only, \
+                             and a `#` as the last digit",
+                        ));
+                    }
+                }
+            }
+        };
+        if entry.keep >= open - check.len() {
+            return Err(bad(
+                "keep",
+                "must be below the number of positions of `#`, `A` or `?` \
+                 that are not check digits",
+            ));
+        }
+        for (j, w) in entry.keywords.iter().enumerate() {
+            if w.trim().is_empty() || w.chars().count() > MAX_KEYWORD_LEN {
+                return Err(bad(
+                    &format!("keywords[{j}]"),
+                    "expected 1 to 64 characters, not all spaces",
+                ));
+            }
+        }
+        let bare = match checksum {
+            Checksum::None => Bare::AfterKeyword(
+                entry
+                    .keywords
+                    .iter()
+                    .map(|w| Cow::Owned(w.clone()))
+                    .collect(),
+            ),
+            _ => Bare::Always,
+        };
+        Ok(IdFormat {
+            id: Cow::Owned(id.clone()),
+            custom: true,
+            groups: groups.into_iter().map(Cow::Owned).collect(),
+            separators,
+            checksum,
+            check: Cow::Owned(check),
+            constraints: Cow::Borrowed(&[]),
+            bare,
+            keep: entry.keep,
+        })
+    }
+
+    /// The HMAC domain of the replacement: `id/<id>` for a built-in format,
+    /// `id-custom/<id>` for one of the user's own.
+    fn domain(&self) -> String {
+        if self.custom {
+            format!("id-custom/{}", self.id)
+        } else {
+            format!("id/{}", self.id)
+        }
+    }
+}
+
+static COMPILED: LazyLock<Vec<Arc<Compiled>>> = LazyLock::new(|| {
+    BUILTIN
+        .iter()
+        .map(|f| Arc::new(Compiled::new(f.clone())))
+        .collect()
+});
+
+/// Detects and replaces identifiers of a list of [`IdFormat`]s.
 ///
 /// A value matches the groups of a format, joined by one of its separators throughout or,
 /// where the format allows it, by none. It stands between characters that are not
@@ -658,13 +970,14 @@ static COMPILED: LazyLock<Vec<Compiled>> =
 /// it). Its literals, constraints and checksum hold. A contiguous value of a format with
 /// [`Bare::AfterKeyword`] is detected only after one of the keywords.
 ///
-/// The replacement keeps the literal positions, draws every other position by its class
-/// from a stream seeded with the canonical form (the value in upper case without
-/// separators) under the domain `id/<format id>`, and recomputes the check characters. A
-/// draw that breaks a constraint is replaced by the next; after 32 draws each broken
-/// field is set to its smallest allowed value. The replacement never equals the original.
-/// Separators and letter case stay as written, so a value gets the same replacement
-/// whichever separators it is written with.
+/// The replacement keeps the literal positions and the first [`IdFormat::keep`] other
+/// positions, draws every other position by its class from a stream seeded with the
+/// canonical form (the value in upper case without separators) under the domain
+/// `id/<format id>` (`id-custom/<format id>` for a format of the user's own), and
+/// recomputes the check characters. A draw that breaks a constraint is replaced by the
+/// next; after 32 draws each broken field is set to its smallest allowed value. The
+/// replacement never equals the original. Separators and letter case stay as written, so
+/// a value gets the same replacement whichever separators it is written with.
 ///
 /// ```
 /// use sagiri_core::engine::Engine;
@@ -685,26 +998,31 @@ static COMPILED: LazyLock<Vec<Compiled>> =
 /// assert_eq!(contiguous, found[0].replacement.replace('.', ""));
 /// ```
 pub struct IdentifierRule {
-    formats: Vec<&'static Compiled>,
+    formats: Vec<Arc<Compiled>>,
 }
 
 impl IdentifierRule {
-    /// A rule with the built-in formats named by `ids`, in the order of [`BUILTIN`]. An
-    /// empty list gives a rule that finds nothing; an id named twice counts once.
+    /// A rule with the built-in formats named by `ids`, in the order of [`BUILTIN`], then
+    /// the formats of the user's own in `custom`, in their order. `None` for `ids` takes
+    /// the built-in formats that are on by default, as [`IdentifierRule::default`]; an
+    /// empty list takes none. An id named twice counts once.
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Invalid`] with key `identifiers.enabled[index]` and no path, for an
-    /// id that names no built-in format. The message does not repeat the id.
+    /// [`ConfigError::Invalid`] with no path and a message that does not repeat a value:
+    ///
+    /// - key `identifiers.enabled[index]` for an id that names no built-in format;
+    /// - key `identifiers.custom[index].<field>` for an entry of `custom` that
+    ///   [`IdFormat::parse`] rejects, or whose `id` an earlier entry has.
     ///
     /// ```
-    /// use sagiri_core::config::ConfigError;
+    /// use sagiri_core::config::{ConfigError, CustomFormat};
     /// use sagiri_core::engine::Engine;
     /// use sagiri_core::rules::ident::IdentifierRule;
     /// # use sagiri_core::{key::Key, pseudo::Pseudonymizer};
     /// # let key = Key::from_bytes(std::array::from_fn(|i| i as u8));
     ///
-    /// let rule = IdentifierRule::new(&["us_ssn".to_string()])?;
+    /// let rule = IdentifierRule::new(Some(&["us_ssn".to_string()]), &[])?;
     /// let engine = Engine::new(Pseudonymizer::new(&key), vec![Box::new(rule)]);
     /// assert_ne!(engine.obfuscate("078-05-1120"), "078-05-1120");
     /// // Without a separator, an SSN counts only after a keyword.
@@ -713,29 +1031,61 @@ impl IdentifierRule {
     /// // The AHV number is not among the formats named.
     /// assert_eq!(engine.obfuscate("756.1234.5678.97"), "756.1234.5678.97");
     ///
-    /// let err = IdentifierRule::new(&["us_ssn".to_string(), "xx_unknown".to_string()])
-    ///     .map(|_| ())
-    ///     .unwrap_err();
+    /// // The default built-in formats and one of the user's own.
+    /// let employee = CustomFormat {
+    ///     id: "acme_employee".into(),
+    ///     pattern: "EMP-######".into(),
+    ///     ..CustomFormat::default()
+    /// };
+    /// let rule = IdentifierRule::new(None, &[employee.clone()])?;
+    /// let engine = Engine::new(Pseudonymizer::new(&key), vec![Box::new(rule)]);
+    /// let out = engine.obfuscate("EMP-123456");
+    /// assert!(out.starts_with("EMP-") && out != "EMP-123456");
+    /// assert_ne!(engine.obfuscate("756.1234.5678.97"), "756.1234.5678.97");
+    ///
+    /// let ids = ["us_ssn".to_string(), "xx_unknown".to_string()];
+    /// let err = IdentifierRule::new(Some(&ids), &[]).map(|_| ()).unwrap_err();
     /// let key = "identifiers.enabled[1]";
     /// assert!(matches!(err, ConfigError::Invalid { key: ref k, .. } if k == key));
     /// assert!(!err.to_string().contains("xx_unknown"));
+    ///
+    /// let err = IdentifierRule::new(None, &[employee.clone(), employee])
+    ///     .map(|_| ())
+    ///     .unwrap_err();
+    /// let key = "identifiers.custom[1].id";
+    /// assert!(matches!(err, ConfigError::Invalid { key: ref k, .. } if k == key));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn new(ids: &[String]) -> Result<Self, ConfigError> {
-        for (i, id) in ids.iter().enumerate() {
-            if !BUILTIN.iter().any(|f| f.id == id) {
+    pub fn new(ids: Option<&[String]>, custom: &[CustomFormat]) -> Result<Self, ConfigError> {
+        let mut formats: Vec<Arc<Compiled>> = match ids {
+            None => Self::default().formats,
+            Some(ids) => {
+                for (i, id) in ids.iter().enumerate() {
+                    if !BUILTIN.iter().any(|f| f.id == id.as_str()) {
+                        return Err(ConfigError::invalid(
+                            format!("identifiers.enabled[{i}]"),
+                            "unknown identifier format",
+                        ));
+                    }
+                }
+                COMPILED
+                    .iter()
+                    .filter(|c| ids.iter().any(|id| c.format.id == id.as_str()))
+                    .cloned()
+                    .collect()
+            }
+        };
+        for (i, entry) in custom.iter().enumerate() {
+            let format = IdFormat::parse(entry, i)?;
+            if custom[..i].iter().any(|e| e.id == entry.id) {
                 return Err(ConfigError::invalid(
-                    format!("identifiers.enabled[{i}]"),
-                    "unknown identifier format",
+                    format!("identifiers.custom[{i}].id"),
+                    "is the id of an earlier custom format",
                 ));
             }
+            formats.push(Arc::new(Compiled::new(format)));
         }
-        Ok(IdentifierRule {
-            formats: COMPILED
-                .iter()
-                .filter(|c| ids.iter().any(|id| id == c.format.id))
-                .collect(),
-        })
+        Ok(IdentifierRule { formats })
     }
 }
 
@@ -746,7 +1096,8 @@ impl Default for IdentifierRule {
         IdentifierRule {
             formats: COMPILED
                 .iter()
-                .filter(|c| DEFAULT_IDS.contains(&c.format.id))
+                .filter(|c| DEFAULT_IDS.iter().any(|d| c.format.id == *d))
+                .cloned()
                 .collect(),
         }
     }
@@ -769,11 +1120,12 @@ impl Rule for IdentifierRule {
     }
 
     fn replace(&self, original: &str, ctx: &Context<'_>) -> String {
-        // The first format in the order of the rule (that of `BUILTIN`) whose groups,
-        // literals, constraints and checksum accept `original` decides the domain,
-        // whichever format detected the value and whether a keyword stood before it.
-        // Where two formats accept the same value, that order chooses its replacement,
-        // so the order of `BUILTIN` is part of the compatibility contract.
+        // The first format in the order of the rule (that of `BUILTIN`, then the formats
+        // of the user's own) whose groups, literals, constraints and checksum accept
+        // `original` decides the domain, whichever format detected the value and whether
+        // a keyword stood before it. Where two formats accept the same value, that order
+        // chooses its replacement, so the order of `BUILTIN` is part of the compatibility
+        // contract.
         let Some((c, style)) = self
             .formats
             .iter()
@@ -782,8 +1134,7 @@ impl Rule for IdentifierRule {
             return original.to_string();
         };
         let canon = canonical(original, style);
-        let domain = format!("id/{}", c.format.id);
-        let mut stream = ctx.pseudo().stream(&domain, &canon);
+        let mut stream = ctx.pseudo().stream(&c.format.domain(), &canon);
         let out = c.replace_canonical(&canon, &mut stream);
         restore(original, style, &out)
     }
@@ -827,7 +1178,10 @@ mod tests {
 
     fn engine_with(ids: &[&str]) -> Engine {
         let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
-        Engine::new(pseudo(), vec![Box::new(IdentifierRule::new(&ids).unwrap())])
+        Engine::new(
+            pseudo(),
+            vec![Box::new(IdentifierRule::new(Some(&ids), &[]).unwrap())],
+        )
     }
 
     fn ahv() -> Engine {
@@ -865,10 +1219,10 @@ mod tests {
     #[test]
     fn builtin_formats_are_well_formed() {
         for f in BUILTIN {
-            let c = Compiled::new(f);
+            let c = Compiled::new(f.clone());
             assert_eq!(f.check.len(), f.checksum.len(), "{}", f.id);
             assert!(f.check.iter().all(|&i| i < c.positions.len()), "{}", f.id);
-            for k in f.constraints {
+            for k in f.constraints.iter() {
                 let at = k.at();
                 assert!(at.end <= c.positions.len() && at.start < at.end, "{}", f.id);
                 assert!(at.clone().all(|i| c.drawn.contains(&i)), "{}", f.id);
@@ -892,7 +1246,7 @@ mod tests {
                 }
             }
         }
-        let ids: Vec<&str> = BUILTIN.iter().map(|f| f.id).collect();
+        let ids: Vec<&str> = BUILTIN.iter().map(|f| &*f.id).collect();
         assert!(DEFAULT_IDS.iter().all(|d| ids.contains(d)));
         let mut unique = ids.clone();
         unique.sort_unstable();
@@ -1041,16 +1395,16 @@ mod tests {
     #[test]
     fn two_formats_report_a_range_once() {
         // Two formats of the same shape with different ids both match every value.
-        static FIRST: IdFormat = IdFormat {
-            id: "test_first",
+        const FIRST: IdFormat = IdFormat {
+            id: Cow::Borrowed("test_first"),
             ..NARROW
         };
-        static SECOND: IdFormat = IdFormat {
-            id: "test_second",
+        const SECOND: IdFormat = IdFormat {
+            id: Cow::Borrowed("test_second"),
             ..NARROW
         };
-        let first = Compiled::new(&FIRST);
-        let second = Compiled::new(&SECOND);
+        let first = Compiled::new(FIRST);
+        let second = Compiled::new(SECOND);
         let text = "a 5000-50 b";
         let (mut a, mut b) = (Vec::new(), Vec::new());
         first.detect(text, &mut a);
@@ -1058,7 +1412,7 @@ mod tests {
         assert_eq!(a, vec![2..9]);
         assert_eq!(b, a);
         let rule = IdentifierRule {
-            formats: vec![Box::leak(Box::new(first)), Box::leak(Box::new(second))],
+            formats: vec![Arc::new(first), Arc::new(second)],
         };
         assert_eq!(rule.detect(text), vec![2..9]);
         let e = Engine::new(pseudo(), vec![Box::new(rule)]);
@@ -1069,9 +1423,11 @@ mod tests {
 
     #[test]
     fn formats_are_taken_once_in_builtin_order() {
-        let rule = IdentifierRule::new(&["ch_ahv".to_string(), "ch_ahv".to_string()]).unwrap();
+        let rule =
+            IdentifierRule::new(Some(&["ch_ahv".to_string(), "ch_ahv".to_string()]), &[]).unwrap();
         assert_eq!(rule.formats.len(), 1);
-        let rule = IdentifierRule::new(&["us_ssn".to_string(), "ch_ahv".to_string()]).unwrap();
+        let rule =
+            IdentifierRule::new(Some(&["us_ssn".to_string(), "ch_ahv".to_string()]), &[]).unwrap();
         assert_eq!(rule.formats.len(), 2);
         assert_eq!(rule.formats[0].format.id, "ch_ahv");
         assert_eq!(
@@ -1082,14 +1438,14 @@ mod tests {
 
     #[test]
     fn unknown_id_names_its_position_only() {
-        let err = IdentifierRule::new(&["ch_ahv".to_string(), "xx_unknown".to_string()])
+        let err = IdentifierRule::new(Some(&["ch_ahv".to_string(), "xx_unknown".to_string()]), &[])
             .map(|_| ())
             .unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("identifiers.enabled[1]"), "{msg}");
         assert!(!msg.contains("xx_unknown"), "{msg}");
         assert!(
-            IdentifierRule::new(&[])
+            IdentifierRule::new(Some(&[]), &[])
                 .unwrap()
                 .detect("756.1234.5678.97")
                 .is_empty()
@@ -1098,15 +1454,17 @@ mod tests {
 
     /// Only `5000` is allowed in the first field, `50` and `99` in the second.
     const NARROW: IdFormat = IdFormat {
-        id: "test_narrow",
-        groups: &[&[D, D, D, D], &[D, D]],
+        id: Cow::Borrowed("test_narrow"),
+        custom: false,
+        groups: Cow::Borrowed(&[Cow::Borrowed(&[D, D, D, D]), Cow::Borrowed(&[D, D])]),
         separators: Separators {
-            between: &[Sep::Hyphen],
+            between: Cow::Borrowed(&[Sep::Hyphen]),
             contiguous: false,
         },
         checksum: Checksum::None,
-        check: &[],
-        constraints: &[
+        check: Cow::Borrowed(&[]),
+        keep: 0,
+        constraints: Cow::Borrowed(&[
             Constraint::NotIn {
                 at: 0..4,
                 min: 0,
@@ -1127,14 +1485,14 @@ mod tests {
                 min: 51,
                 max: 98,
             },
-        ],
+        ]),
         bare: Bare::Always,
     };
 
     #[test]
     fn constraint_fallback_is_valid() {
-        static FORMAT: IdFormat = NARROW;
-        let c = Compiled::new(&FORMAT);
+        const FORMAT: IdFormat = NARROW;
+        let c = Compiled::new(FORMAT);
         assert_eq!(
             c.smallest_allowed(&(0..4), None).as_deref(),
             Some(&b"5000"[..])
@@ -1157,7 +1515,7 @@ mod tests {
         }
         // Through the rule as a whole.
         let rule = IdentifierRule {
-            formats: vec![Box::leak(Box::new(c))],
+            formats: vec![Arc::new(c)],
         };
         let e = Engine::new(pseudo(), vec![Box::new(rule)]);
         for s in ["5000-50", "5000-99"] {
@@ -1172,8 +1530,8 @@ mod tests {
     fn fallback_after_32_draws_sets_the_smallest_allowed_value() {
         // A stream whose draws all break the constraints: the field gets its smallest
         // allowed value, the other fields keep the last draw.
-        static FORMAT: IdFormat = NARROW;
-        let c = Compiled::new(&FORMAT);
+        const FORMAT: IdFormat = NARROW;
+        let c = Compiled::new(FORMAT);
         let p = pseudo();
         let original = b"500050";
         let mut stream = p.stream("id/test_narrow", original);
@@ -1227,6 +1585,462 @@ mod tests {
             at += n;
         }
         out.join(sep)
+    }
+
+    fn custom(id: &str, pattern: &str) -> CustomFormat {
+        CustomFormat {
+            id: id.into(),
+            pattern: pattern.into(),
+            ..CustomFormat::default()
+        }
+    }
+
+    /// The example table of the README and the ticket.
+    fn employee() -> CustomFormat {
+        CustomFormat {
+            separators: Some(vec!["-".into(), "".into()]),
+            checksum: Some("luhn".into()),
+            ..custom("acme_employee", "EMP-######")
+        }
+    }
+
+    fn engine_custom(ids: Option<&[String]>, formats: &[CustomFormat]) -> Engine {
+        Engine::new(
+            pseudo(),
+            vec![Box::new(IdentifierRule::new(ids, formats).unwrap())],
+        )
+    }
+
+    fn luhn_valid(d: &str) -> bool {
+        let b = d.as_bytes();
+        Checksum::Luhn.compute(&b[..b.len() - 1]).as_deref() == Some(&b[b.len() - 1..])
+    }
+
+    /// `prefix` followed by its Luhn check digit.
+    fn with_luhn(prefix: &str) -> String {
+        let check = Checksum::Luhn.compute(prefix.as_bytes()).unwrap();
+        format!("{prefix}{}", char::from(check[0]))
+    }
+
+    #[test]
+    fn luhn_checksum() {
+        // A published test card number.
+        assert!(luhn_valid("4111111111111111"));
+        assert_eq!(with_luhn("411111111111111"), "4111111111111111");
+        assert_eq!(with_luhn("7992739871"), "79927398713");
+        assert_eq!(Checksum::Luhn.compute(b"12A"), None);
+    }
+
+    #[test]
+    fn custom_format_replaced() {
+        let e = engine_custom(Some(&[]), &[employee()]);
+        let digits_in = with_luhn("12345");
+        for s in [format!("EMP-{digits_in}"), format!("EMP{digits_in}")] {
+            let text = format!("Employee {s}, see file.");
+            let f = e.analyze(&text);
+            assert_eq!(f.len(), 1, "{s}");
+            assert_eq!(f[0].kind, Kind::Identifier);
+            assert_eq!(f[0].original, s);
+            let r = &f[0].replacement;
+            assert!(r.starts_with("EMP"), "{r}");
+            assert_eq!(r.len(), s.len());
+            assert_eq!(shape(r), shape(&s));
+            assert!(luhn_valid(&digits(r)), "{r}");
+            assert_ne!(digits(r), digits_in);
+        }
+        // Both spellings get the same digits.
+        assert_eq!(
+            digits(&e.obfuscate(&format!("EMP-{digits_in}"))),
+            digits(&e.obfuscate(&format!("EMP{digits_in}")))
+        );
+        // A wrong check digit, a mixed case literal and a letter next to it.
+        let bad_check = format!(
+            "EMP-{}{}",
+            &digits_in[..5],
+            (digits_in.as_bytes()[5] - b'0' + 1) % 10
+        );
+        assert!(e.analyze(&bad_check).is_empty(), "{bad_check}");
+        assert_eq!(e.analyze(&format!("emp-{digits_in}")).len(), 1);
+        assert!(e.analyze(&format!("XEMP-{digits_in}")).is_empty());
+        // Letters keep their case.
+        assert!(e.obfuscate(&format!("emp-{digits_in}")).starts_with("emp-"));
+    }
+
+    #[test]
+    fn custom_format_without_checksum_needs_a_keyword_when_contiguous() {
+        let plain = CustomFormat {
+            separators: Some(vec!["-".into(), "".into()]),
+            keywords: vec!["staff no".into()],
+            ..custom("acme_staff", "EMP-######")
+        };
+        let e = engine_custom(Some(&[]), &[plain]);
+        assert_eq!(e.analyze("EMP-123456").len(), 1);
+        assert!(e.analyze("EMP123456").is_empty());
+        assert_eq!(e.analyze("Staff No: EMP123456").len(), 1);
+        // The default separators are the boundary character of the pattern.
+        let e = engine_custom(Some(&[]), &[custom("acme_staff", "EMP-######")]);
+        assert_eq!(e.analyze("EMP-123456").len(), 1);
+        assert!(e.analyze("EMP 123456").is_empty());
+        assert!(e.analyze("EMP.123456").is_empty());
+        assert!(e.analyze("staff EMP123456").is_empty());
+    }
+
+    #[test]
+    fn custom_format_keep() {
+        let keep = CustomFormat {
+            keep: 2,
+            ..custom("acme_staff", "EMP-######")
+        };
+        let e = engine_custom(Some(&[]), &[keep]);
+        let p = pseudo();
+        for v in ["123456", "990000", "450001", "120000"] {
+            let s = format!("EMP-{v}");
+            let r = e.obfuscate(&s);
+            assert_ne!(r, s);
+            assert!(r.starts_with(&format!("EMP-{}", &v[..2])), "{s} -> {r}");
+            assert_eq!(r.len(), s.len());
+        }
+        // The other positions are drawn as without `keep`, from the same stream.
+        let c = Compiled::new(IdFormat::parse(&custom("acme_staff", "EMP-######"), 0).unwrap());
+        assert_eq!(c.drawn, vec![3, 4, 5, 6, 7, 8]);
+        let k = Compiled::new(
+            IdFormat::parse(
+                &CustomFormat {
+                    keep: 2,
+                    ..custom("acme_staff", "EMP-######")
+                },
+                0,
+            )
+            .unwrap(),
+        );
+        assert_eq!(k.drawn, vec![5, 6, 7, 8]);
+        let mut stream = p.stream("id-custom/acme_staff", b"EMP123456");
+        assert_eq!(
+            &k.replace_canonical(b"EMP123456", &mut stream)[..5],
+            b"EMP12"
+        );
+        // Every built-in format keeps nothing.
+        assert!(BUILTIN.iter().all(|f| f.keep == 0));
+    }
+
+    #[test]
+    fn custom_and_builtin_formats_are_domain_separated() {
+        let ahv_like = CustomFormat {
+            separators: Some(vec![".".into(), " ".into(), "".into()]),
+            checksum: Some("gs1_mod10".into()),
+            ..custom("my_ahv", "756.####.####.##")
+        };
+        let mine = engine_custom(Some(&[]), std::slice::from_ref(&ahv_like));
+        let builtin = ahv();
+        for s in ["756.1234.5678.97", "7561234567897", "756 1234 5678 97"] {
+            let a = mine.obfuscate(s);
+            let b = builtin.obfuscate(s);
+            assert_ne!(a, s);
+            assert_ne!(b, s);
+            assert_ne!(a, b, "{s}");
+            assert_eq!(shape(&a), shape(s));
+            assert!(ean13_valid(&digits(&a)), "{a}");
+        }
+        // With both, the built-in format comes first and decides the replacement.
+        let both = engine_custom(None, &[ahv_like]);
+        assert_eq!(
+            both.obfuscate("756.1234.5678.97"),
+            builtin.obfuscate("756.1234.5678.97")
+        );
+        assert_eq!(both.analyze("756.1234.5678.97").len(), 1);
+        let f = IdFormat::parse(&custom("ch_ahv_custom", "######"), 0).unwrap();
+        assert_eq!(f.domain(), "id-custom/ch_ahv_custom");
+        assert_eq!(CH_AHV.domain(), "id/ch_ahv");
+    }
+
+    #[test]
+    fn pattern_groups_and_classes() {
+        for pattern in ["756 #### #### ##", "756.####.####.##", "756/####/####/##"] {
+            let f = IdFormat::parse(&custom("x", pattern), 0).unwrap();
+            let sizes: Vec<usize> = f.groups.iter().map(|g| g.len()).collect();
+            assert_eq!(sizes, [3, 4, 4, 2], "{pattern}");
+            assert_eq!(
+                f.groups[0][..],
+                [Pos::Lit('7'), Pos::Lit('5'), Pos::Lit('6')]
+            );
+        }
+        let f = IdFormat::parse(&custom("x", "756 #### #### ##"), 0).unwrap();
+        assert_eq!(
+            f.separators,
+            Separators {
+                between: Cow::Owned(vec![Sep::Space]),
+                contiguous: false
+            }
+        );
+        let f = IdFormat::parse(&custom("x", "EMP-######"), 0).unwrap();
+        assert_eq!(f.groups.len(), 2);
+        assert_eq!(f.separators.between[..], [Sep::Hyphen]);
+        assert!(!f.separators.contiguous);
+        let f = IdFormat::parse(&custom("x", "\\AB?A###z#"), 0).unwrap();
+        assert_eq!(f.groups.len(), 1);
+        assert!(f.separators.between.is_empty() && f.separators.contiguous);
+        assert_eq!(
+            f.groups[0][..],
+            [
+                Pos::Lit('A'),
+                Pos::Lit('B'),
+                Pos::Alnum,
+                Pos::Letter,
+                D,
+                D,
+                D,
+                Pos::Lit('z'),
+                D
+            ]
+        );
+        assert!(f.custom);
+        assert_eq!(f.bare, Bare::AfterKeyword(Cow::Owned(Vec::new())));
+        let f = IdFormat::parse(
+            &CustomFormat {
+                checksum: Some("luhn".into()),
+                separators: Some(vec!["".into(), "-".into(), "-".into()]),
+                keywords: vec!["staff".into()],
+                ..custom("x", "EMP-######")
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(f.bare, Bare::Always);
+        assert_eq!(f.separators.between[..], [Sep::Hyphen]);
+        assert!(f.separators.contiguous);
+        assert_eq!(f.check[..], [8]);
+        // Literal digits count for the checksum, literal letters do not.
+        let c = Compiled::new(f);
+        assert_eq!(c.summed, vec![3, 4, 5, 6, 7]);
+        let f = IdFormat::parse(
+            &CustomFormat {
+                checksum: Some("luhn".into()),
+                ..custom("x", "4#######1#")
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(Compiled::new(f).summed, (0..9).collect::<Vec<_>>());
+    }
+
+    /// One case per validation rule: the entry, the key of the error, and text of the
+    /// entry that the message must not contain.
+    #[test]
+    fn invalid_custom_formats_name_the_key_only() {
+        let base = || custom("acme_employee", "QZX-######");
+        let luhn = |pattern: &str| CustomFormat {
+            checksum: Some("luhn".into()),
+            ..custom("acme_employee", pattern)
+        };
+        let cases: Vec<(&str, Vec<CustomFormat>, &str)> = vec![
+            (
+                "id upper case",
+                vec![custom("Hush_x", "QZX-######")],
+                "identifiers.custom[0].id",
+            ),
+            (
+                "id empty",
+                vec![custom("", "QZX-######")],
+                "identifiers.custom[0].id",
+            ),
+            (
+                "id too long",
+                vec![custom(&"h".repeat(33), "QZX-######")],
+                "identifiers.custom[0].id",
+            ),
+            (
+                "id with a hyphen",
+                vec![custom("hush-x", "QZX-######")],
+                "identifiers.custom[0].id",
+            ),
+            (
+                "id of a built-in format",
+                vec![custom("ch_ahv", "QZX-######")],
+                "identifiers.custom[0].id",
+            ),
+            (
+                "id twice",
+                vec![base(), custom("acme_employee", "QZY######")],
+                "identifiers.custom[1].id",
+            ),
+            (
+                "pattern empty",
+                vec![custom("x", "")],
+                "identifiers.custom[0].pattern",
+            ),
+            (
+                "pattern too long",
+                vec![custom("x", &format!("QZ{}", "#".repeat(63)))],
+                "identifiers.custom[0].pattern",
+            ),
+            (
+                "pattern without a class",
+                vec![custom("x", "QZXHUSH")],
+                "identifiers.custom[0].pattern",
+            ),
+            (
+                "pattern with 5 classes",
+                vec![custom("x", "QZX-#####")],
+                "identifiers.custom[0].pattern",
+            ),
+            (
+                "pattern ends with a backslash",
+                vec![custom("x", "QZX######\\")],
+                "identifiers.custom[0].pattern",
+            ),
+            (
+                "backslash before a digit",
+                vec![custom("x", "QZX\\1######")],
+                "identifiers.custom[0].pattern",
+            ),
+            (
+                "backslash before #",
+                vec![custom("x", "QZX\\#######")],
+                "identifiers.custom[0].pattern",
+            ),
+            (
+                "backslash before a backslash",
+                vec![custom("x", "QZX\\\\######")],
+                "identifiers.custom[0].pattern",
+            ),
+            (
+                "character not allowed",
+                vec![custom("x", "QZX_######")],
+                "identifiers.custom[0].pattern",
+            ),
+            (
+                "non-ASCII letter",
+                vec![custom("x", "QZ\u{e9}######")],
+                "identifiers.custom[0].pattern",
+            ),
+            (
+                "boundary at the start",
+                vec![custom("x", "-QZX######")],
+                "identifiers.custom[0].pattern",
+            ),
+            (
+                "boundary at the end",
+                vec![custom("x", "QZX######.")],
+                "identifiers.custom[0].pattern",
+            ),
+            (
+                "two kinds of boundary",
+                vec![custom("x", "QZ-###.###")],
+                "identifiers.custom[0].pattern",
+            ),
+            (
+                "two boundaries in a row",
+                vec![custom("x", "QZX--######")],
+                "identifiers.custom[0].pattern",
+            ),
+            (
+                "separator not allowed",
+                vec![CustomFormat {
+                    separators: Some(vec!["-".into(), "_".into()]),
+                    ..base()
+                }],
+                "identifiers.custom[0].separators[1]",
+            ),
+            (
+                "separator of two characters",
+                vec![CustomFormat {
+                    separators: Some(vec!["--".into()]),
+                    ..base()
+                }],
+                "identifiers.custom[0].separators[0]",
+            ),
+            (
+                "no separator",
+                vec![CustomFormat {
+                    separators: Some(Vec::new()),
+                    ..base()
+                }],
+                "identifiers.custom[0].separators",
+            ),
+            (
+                "unknown checksum",
+                vec![CustomFormat {
+                    checksum: Some("hush_crc".into()),
+                    ..base()
+                }],
+                "identifiers.custom[0].checksum",
+            ),
+            (
+                "luhn on letters",
+                vec![luhn("QZX-?#####")],
+                "identifiers.custom[0].checksum",
+            ),
+            (
+                "luhn ending in a literal digit",
+                vec![luhn("QZX-######1")],
+                "identifiers.custom[0].checksum",
+            ),
+            (
+                "gs1 on letters",
+                vec![CustomFormat {
+                    checksum: Some("gs1_mod10".into()),
+                    ..custom("x", "QZX-A#####")
+                }],
+                "identifiers.custom[0].checksum",
+            ),
+            (
+                "keep reaches the check digit",
+                vec![CustomFormat {
+                    keep: 5,
+                    ..luhn("QZX-######")
+                }],
+                "identifiers.custom[0].keep",
+            ),
+            (
+                "keep every position",
+                vec![CustomFormat { keep: 6, ..base() }],
+                "identifiers.custom[0].keep",
+            ),
+            (
+                "empty keyword",
+                vec![CustomFormat {
+                    keywords: vec!["hush".into(), " ".into()],
+                    ..base()
+                }],
+                "identifiers.custom[0].keywords[1]",
+            ),
+            (
+                "keyword too long",
+                vec![CustomFormat {
+                    keywords: vec!["hush".repeat(17)],
+                    ..base()
+                }],
+                "identifiers.custom[0].keywords[0]",
+            ),
+        ];
+        for (name, entries, key) in cases {
+            let err = IdentifierRule::new(None, &entries).map(|_| ()).unwrap_err();
+            assert!(
+                matches!(&err, ConfigError::Invalid { key: k, path: None, .. } if k == key),
+                "{name}: {err:?}"
+            );
+            let msg = err.to_string();
+            for secret in ["QZ", "hush", "Hush", "HUSH", "acme"] {
+                assert!(!msg.contains(secret), "{name}: {msg}");
+            }
+        }
+        // The limits themselves are fine.
+        let ok = [
+            custom(&"h".repeat(32), "######"),
+            custom("y", &format!("QZ{}", "#".repeat(62))),
+            CustomFormat {
+                keep: 4,
+                ..luhn("QZX-######")
+            },
+            CustomFormat { keep: 5, ..base() },
+            CustomFormat {
+                keywords: vec!["h".repeat(64)],
+                ..base()
+            },
+        ];
+        for (i, entry) in ok.iter().enumerate() {
+            assert!(IdFormat::parse(entry, i).is_ok(), "{i}");
+        }
     }
 
     proptest! {

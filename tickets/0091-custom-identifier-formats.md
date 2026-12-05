@@ -1,7 +1,7 @@
 ---
 id: "0091"
 title: Identifier formats of the user's own in the config
-status: todo
+status: done
 depends_on: ["0090"]
 ---
 

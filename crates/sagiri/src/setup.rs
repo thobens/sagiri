@@ -51,11 +51,13 @@ pub fn load(opts: &Options) -> anyhow::Result<Loaded> {
         .into_iter()
         .filter(|r| config.rules.enabled(r.kind()))
         .collect();
-    // `[identifiers] enabled` replaces the formats that are on by default.
-    if let Some(ids) = &config.identifiers.enabled
+    // `[identifiers] enabled` replaces the formats that are on by default, and the
+    // formats of `[[identifiers.custom]]` come after the built-in ones.
+    let ids = &config.identifiers;
+    if (ids.enabled.is_some() || !ids.custom.is_empty())
         && let Some(slot) = rules.iter_mut().find(|r| r.kind() == Kind::Identifier)
     {
-        *slot = Box::new(IdentifierRule::new(ids)?);
+        *slot = Box::new(IdentifierRule::new(ids.enabled.as_deref(), &ids.custom)?);
     }
     if config.rules.term && !config.terms.is_empty() {
         rules.insert(0, Box::new(TermRule::new(&config.terms)?));
@@ -140,6 +142,46 @@ mod tests {
             build_engine(&opts).unwrap().obfuscate("10.1.2.3"),
             "10.154.112.225"
         );
+    }
+
+    #[test]
+    fn custom_identifier_formats_reach_the_engine() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let key_file = dir.path().join("key");
+        let hex: String = (0u8..32).map(|b| format!("{b:02x}")).collect();
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&key_file)
+            .unwrap()
+            .write_all(format!("{hex}\n").as_bytes())
+            .unwrap();
+        let config = dir.path().join("config.toml");
+        fs::write(
+            &config,
+            "[[identifiers.custom]]\nid = \"acme_employee\"\npattern = \"EMP-######\"\n\
+             separators = [\"-\", \"\"]\nchecksum = \"luhn\"\n",
+        )
+        .unwrap();
+        let opts = Options {
+            key_file: Some(key_file),
+            config: Some(config.clone()),
+        };
+        let engine = build_engine(&opts).unwrap();
+        // Golden vector from `golden_ident.rs`.
+        assert_eq!(engine.obfuscate("EMP-123455"), "EMP-002964");
+        // The built-in formats that are on by default still run.
+        assert_ne!(engine.obfuscate("756.1234.5678.97"), "756.1234.5678.97");
+
+        fs::write(
+            &config,
+            "[[identifiers.custom]]\nid = \"acme_employee\"\npattern = \"EMP-#####\"\n",
+        )
+        .unwrap();
+        let msg = build_engine(&opts).err().unwrap().to_string();
+        assert!(msg.contains("identifiers.custom[0].pattern"), "{msg}");
+        assert!(!msg.contains("EMP"), "{msg}");
     }
 
     #[test]

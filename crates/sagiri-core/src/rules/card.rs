@@ -99,7 +99,7 @@ fn luhn_valid(d: &[u8]) -> bool {
     luhn_sum(d, false).is_multiple_of(10)
 }
 
-fn luhn_check_digit(d_without_last: &[u8]) -> u8 {
+pub(crate) fn luhn_check_digit(d_without_last: &[u8]) -> u8 {
     // Append a placeholder so positions line up, then skip it.
     let mut v = d_without_last.to_vec();
     v.push(b'0');

@@ -1,6 +1,6 @@
 //! The allowlist, terms and rule toggles in a running engine.
 
-use sagiri_core::config::{Allowlist, Config};
+use sagiri_core::config::{Allowlist, Config, CustomFormat};
 use sagiri_core::engine::Engine;
 use sagiri_core::key::Key;
 use sagiri_core::pseudo::Pseudonymizer;
@@ -19,10 +19,11 @@ fn engine(config: &Config) -> Engine {
         .into_iter()
         .filter(|r| config.rules.enabled(r.kind()))
         .collect();
-    if let Some(ids) = &config.identifiers.enabled
+    let ids = &config.identifiers;
+    if (ids.enabled.is_some() || !ids.custom.is_empty())
         && let Some(slot) = rules.iter_mut().find(|r| r.kind() == Kind::Identifier)
     {
-        *slot = Box::new(IdentifierRule::new(ids).unwrap());
+        *slot = Box::new(IdentifierRule::new(ids.enabled.as_deref(), &ids.custom).unwrap());
     }
     if config.rules.term && !config.terms.is_empty() {
         rules.insert(0, Box::new(TermRule::new(&config.terms).unwrap()));
@@ -187,4 +188,31 @@ fn identifiers_follow_the_config() {
     let e = engine(&config);
     assert_eq!(e.obfuscate(ssn), ssn);
     assert_eq!(e.obfuscate(ahv), ahv);
+}
+
+#[test]
+fn custom_identifiers_follow_the_config() {
+    let emp = "staff EMP-123456";
+    let ahv = "AHV 756.1234.5678.97";
+    let mut config = Config::default();
+    config.identifiers.custom = vec![CustomFormat {
+        id: "acme_staff".into(),
+        pattern: "EMP-######".into(),
+        ..CustomFormat::default()
+    }];
+    // Custom formats run along the built-in formats that are on by default.
+    let e = engine(&config);
+    assert_ne!(e.obfuscate(emp), emp);
+    assert_ne!(e.obfuscate(ahv), ahv);
+
+    // `enabled` applies to built-in formats only.
+    config.identifiers.enabled = Some(Vec::new());
+    let e = engine(&config);
+    assert_ne!(e.obfuscate(emp), emp);
+    assert_eq!(e.obfuscate(ahv), ahv);
+
+    // `[rules] identifier = false` turns them off too.
+    config.rules.identifier = false;
+    let e = engine(&config);
+    assert_eq!(e.obfuscate(emp), emp);
 }

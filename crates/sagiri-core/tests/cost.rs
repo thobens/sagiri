@@ -364,7 +364,7 @@ fn identifier_digit_groups_finish() {
     let mut rules: Vec<Box<dyn Rule>> = default_rules();
     let ids = ["ch_ahv", "us_ssn"].map(String::from);
     let last = rules.len() - 1;
-    rules[last] = Box::new(IdentifierRule::new(&ids).unwrap());
+    rules[last] = Box::new(IdentifierRule::new(Some(&ids), &[]).unwrap());
     let key = Key::from_bytes(std::array::from_fn(|i| i as u8));
     let e = Engine::new(Pseudonymizer::new(&key), rules);
     let cases = [
