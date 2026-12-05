@@ -32,7 +32,8 @@ a format in the config instead of asking for a new rule.
   checksum = "luhn"         # optional; "none", "gs1_mod10" or "luhn"; default "none"
   keep = 0                  # optional; leading non-literal positions kept; default 0
   keywords = []             # optional; with no checksum, the contiguous form is detected
-                            # only after one of these words (as `bare` in 0090)
+                            # only after one of these words (as `bare` in 0090); needed
+                            # when there is no checksum and only that form is allowed
   ```
 
 - In `pattern`, a space, `-`, `.` or `/` is a group boundary, not a literal:
@@ -63,7 +64,10 @@ a format in the config instead of asking for a new rule.
   - `separators` with an entry other than `""`, `"-"`, `"."`, `"/"`, `" "`;
   - unknown `checksum`, or a checksum that does not fit the pattern (for example
     `luhn` on a pattern with letters);
-  - `keep` not below the number of non-literal positions that are not check positions.
+  - `keep` not below the number of non-literal positions that are not check positions;
+  - no `checksum` and no `keywords` while only the contiguous form is allowed (a pattern
+    with one group, or `separators = [""]`): it could never be detected. The error names
+    `identifiers.custom[N].keywords`.
 - `Debug` of `Config` shows the number of custom formats, not their content: a pattern can
   carry an internal prefix.
 

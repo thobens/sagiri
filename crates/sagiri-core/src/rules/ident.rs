@@ -806,8 +806,8 @@ impl IdFormat {
     /// all digits apart from literal letters; its check digit is the last digit, which
     /// must be a `#`. Without a checksum, the contiguous form of a value is detected only
     /// after one of the `keywords`, so a format without a checksum that allows only the
-    /// contiguous form needs at least one keyword. The replacement keeps the first `keep` positions that
-    /// are not literal. The domain of the replacement is `id-custom/<id>`.
+    /// contiguous form needs at least one keyword. The replacement keeps the first `keep`
+    /// positions that are not literal. The domain of the replacement is `id-custom/<id>`.
     ///
     /// # Errors
     ///
